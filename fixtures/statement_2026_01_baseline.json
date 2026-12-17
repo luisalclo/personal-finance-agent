@@ -1,0 +1,69 @@
+{
+  "id": "jan_2026_baseline",
+  "file_name": "statement_2026_01_baseline.pdf",
+  "scenario": "baseline_month_for_mom",
+  "period": "2026-01",
+  "stated_total_mxn": "4961.00",
+  "is_password_protected": false,
+  "sha256": "75191913e9c59f898d5e00071d9d6b04248e6dd2931d08acc75a73b056c597de",
+  "row_count": 7,
+  "synthetic_only": true,
+  "rows": [
+    {
+      "transaction_date": "2026-01-04",
+      "merchant_raw": "SORIANA HIPER POLANCO",
+      "amount_mxn": "2150.00",
+      "transaction_type": "EXPENSE",
+      "account_label": "primary",
+      "is_recurring": false
+    },
+    {
+      "transaction_date": "2026-01-08",
+      "merchant_raw": "CFE SUMINISTRADOR SERVICIOS BASICOS",
+      "amount_mxn": "1320.00",
+      "transaction_type": "EXPENSE",
+      "account_label": "primary",
+      "is_recurring": true
+    },
+    {
+      "transaction_date": "2026-01-10",
+      "merchant_raw": "TELMEX INFINITUM HOGAR",
+      "amount_mxn": "599.00",
+      "transaction_type": "EXPENSE",
+      "account_label": "primary",
+      "is_recurring": true
+    },
+    {
+      "transaction_date": "2026-01-14",
+      "merchant_raw": "UBER TRIP CDMX",
+      "amount_mxn": "245.50",
+      "transaction_type": "EXPENSE",
+      "account_label": "primary",
+      "is_recurring": false
+    },
+    {
+      "transaction_date": "2026-01-18",
+      "merchant_raw": "NETFLIX MEXICO SA DE CV",
+      "amount_mxn": "299.00",
+      "transaction_type": "EXPENSE",
+      "account_label": "primary",
+      "is_recurring": true
+    },
+    {
+      "transaction_date": "2026-01-22",
+      "merchant_raw": "STARBUCKS COFFEE REFORMA",
+      "amount_mxn": "185.00",
+      "transaction_type": "EXPENSE",
+      "account_label": "primary",
+      "is_recurring": false
+    },
+    {
+      "transaction_date": "2026-01-27",
+      "merchant_raw": "OXXO REFORMA 142",
+      "amount_mxn": "162.50",
+      "transaction_type": "EXPENSE",
+      "account_label": "primary",
+      "is_recurring": false
+    }
+  ]
+}

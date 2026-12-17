@@ -1,0 +1,37 @@
+{
+  "id": "feb_2026_high_value",
+  "file_name": "statement_2026_02_high_value.pdf",
+  "scenario": "high_value_gate1_trigger",
+  "period": "2026-02",
+  "stated_total_mxn": "26629.00",
+  "is_password_protected": false,
+  "sha256": "31ef0fa3640c48dffa70b161cffa330cb2ebc36637d169699ddb10cbcc0ef249",
+  "row_count": 3,
+  "synthetic_only": true,
+  "rows": [
+    {
+      "transaction_date": "2026-02-06",
+      "merchant_raw": "SORIANA HIPER POLANCO",
+      "amount_mxn": "1820.00",
+      "transaction_type": "EXPENSE",
+      "account_label": "primary",
+      "is_recurring": false
+    },
+    {
+      "transaction_date": "2026-02-12",
+      "merchant_raw": "MACSTORE POLANCO LAPTOP WORKSTATION",
+      "amount_mxn": "24599.00",
+      "transaction_type": "EXPENSE",
+      "account_label": "primary",
+      "is_recurring": false
+    },
+    {
+      "transaction_date": "2026-02-18",
+      "merchant_raw": "UBER TRIP CDMX",
+      "amount_mxn": "210.00",
+      "transaction_type": "EXPENSE",
+      "account_label": "primary",
+      "is_recurring": false
+    }
+  ]
+}

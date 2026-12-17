@@ -1,0 +1,49 @@
+[build-system]
+requires = ["hatchling>=1.25.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "personal-finance-agent"
+version = "0.1.0"
+description = "Personal Finance Agent — governed multi-agent MXN bank statement intake, categorization, ledger reconciliation, and insights system built on Google ADK for Vertex AI Agent Runtime."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "google-adk>=1.0.0",
+    "google-genai>=1.10.0",
+    "google-cloud-aiplatform[agent_engines]>=1.88.0",
+    "cloudpickle>=3.0.0",
+    "opentelemetry-api>=1.25.0",
+    "pydantic>=2.10.0",
+    "pyyaml>=6.0.2",
+    "httpx>=0.27.0",
+    "pypdf>=5.0.0",
+    "reportlab>=4.2.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.24.0",
+    "ruff>=0.8.0",
+]
+
+[project.scripts]
+pfa = "personal_finance_agent.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/personal_finance_agent"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+pythonpath = ["src"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "S"]
+ignore = ["S101"]

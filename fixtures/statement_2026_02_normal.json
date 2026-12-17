@@ -1,0 +1,69 @@
+{
+  "id": "feb_2026_normal",
+  "file_name": "statement_2026_02_normal.pdf",
+  "scenario": "normal_known_unknown_and_pii",
+  "period": "2026-02",
+  "stated_total_mxn": "6460.00",
+  "is_password_protected": false,
+  "sha256": "0c8835b5d4f920c81485466873d00707fce6c0ebc154ded5fd08a5e97538d89b",
+  "row_count": 7,
+  "synthetic_only": true,
+  "rows": [
+    {
+      "transaction_date": "2026-02-02",
+      "merchant_raw": "OXXO REFORMA 142",
+      "amount_mxn": "195.00",
+      "transaction_type": "EXPENSE",
+      "account_label": "primary",
+      "is_recurring": false
+    },
+    {
+      "transaction_date": "2026-02-05",
+      "merchant_raw": "CFE SUMINISTRADOR SERVICIOS BASICOS CTA 445566778899",
+      "amount_mxn": "1480.00",
+      "transaction_type": "EXPENSE",
+      "account_label": "primary",
+      "is_recurring": true
+    },
+    {
+      "transaction_date": "2026-02-08",
+      "merchant_raw": "SORIANA HIPER POLANCO",
+      "amount_mxn": "2410.50",
+      "transaction_type": "EXPENSE",
+      "account_label": "primary",
+      "is_recurring": false
+    },
+    {
+      "transaction_date": "2026-02-11",
+      "merchant_raw": "CAFE NIN HAVRE ROMA",
+      "amount_mxn": "340.00",
+      "transaction_type": "EXPENSE",
+      "account_label": "primary",
+      "is_recurring": false
+    },
+    {
+      "transaction_date": "2026-02-15",
+      "merchant_raw": "SPOTIFY MEXICO PREMIUM",
+      "amount_mxn": "129.00",
+      "transaction_type": "EXPENSE",
+      "account_label": "primary",
+      "is_recurring": true
+    },
+    {
+      "transaction_date": "2026-02-19",
+      "merchant_raw": "FARMACIA SAN PABLO DEL VALLE synthetic.owner@example.test",
+      "amount_mxn": "615.50",
+      "transaction_type": "EXPENSE",
+      "account_label": "primary",
+      "is_recurring": false
+    },
+    {
+      "transaction_date": "2026-02-23",
+      "merchant_raw": "MERCADO LIBRE MEXICO TIENDA",
+      "amount_mxn": "1290.00",
+      "transaction_type": "EXPENSE",
+      "account_label": "primary",
+      "is_recurring": false
+    }
+  ]
+}

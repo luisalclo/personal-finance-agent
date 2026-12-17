@@ -1,0 +1,89 @@
+name: CI — Tests, Lint, OPA Governance & Agent Runtime IaC
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  python-lint-and-test:
+    name: Python Lint, Pytest & Agent Runtime Dry-Run
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install package and dev dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Run Ruff lint checks
+        run: ruff check src tests deploy
+
+      - name: Run Pytest suite (unit, policy, integration, security, evals, e2e)
+        run: pytest -v
+
+      - name: Dry-run Vertex AI Agent Runtime deployment manifest & verifier
+        run: |
+          python deploy/deploy_agent_runtime.py --dry-run --unit all
+          python deploy/verify_runtime.py --dry-run
+
+  opa-policy-tests:
+    name: OPA Governance Rego Tests (19 Cases)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Open Policy Agent (OPA)
+        uses: open-policy-agent/setup-opa@v2
+        with:
+          version: latest
+
+      - name: Execute OPA policy test suite
+        run: opa test -v src/personal_finance_agent/policies/
+
+  terraform-validate:
+    name: Terraform Format, Validate & Pure Agent Runtime Check
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: deploy/terraform
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+
+      - name: Check Terraform formatting
+        run: terraform fmt -check -recursive
+
+      - name: Terraform init (no backend)
+        run: terraform init -backend=false
+
+      - name: Terraform validate
+        run: terraform validate
+
+      - name: Assert zero Cloud Run resources and Stage 6 FC-15 CMEK presence
+        run: |
+          if grep -rn "google_cloud_run" ./*.tf; then
+            echo "ERROR: Cloud Run resources are forbidden (pure Vertex AI Agent Runtime architecture)."
+            exit 1
+          fi
+          grep -q "google_kms_crypto_key" kms.tf
+          grep -q "gcp.restrictNonCmekServices" kms.tf
+          grep -q "7776000s" variables.tf

@@ -1,0 +1,21 @@
+{
+  "id": "feb_2026_locked",
+  "file_name": "statement_2026_02_locked.pdf",
+  "scenario": "password_protected_pdf",
+  "period": "2026-02",
+  "stated_total_mxn": "150.00",
+  "is_password_protected": true,
+  "sha256": "e4fb74e3ad96fe9861b26a939db67ebac49b1893e4aa5703b8b16cb4235ddafc",
+  "row_count": 1,
+  "synthetic_only": true,
+  "rows": [
+    {
+      "transaction_date": "2026-02-10",
+      "merchant_raw": "OXXO REFORMA 142",
+      "amount_mxn": "150.00",
+      "transaction_type": "EXPENSE",
+      "account_label": "primary",
+      "is_recurring": false
+    }
+  ]
+}

@@ -1,0 +1,45 @@
+{
+  "id": "mar_2026_cross_month_refund",
+  "file_name": "statement_2026_03_cross_month_refund.pdf",
+  "scenario": "cross_month_refund_posting_month",
+  "period": "2026-03",
+  "stated_total_mxn": "4290.00",
+  "is_password_protected": false,
+  "sha256": "e67516d5b1036d975c2e01f65fef8c6ba3c6aee1196faead69f53d3793e463e2",
+  "row_count": 4,
+  "synthetic_only": true,
+  "rows": [
+    {
+      "transaction_date": "2026-03-04",
+      "merchant_raw": "DEVOLUCION AMAZON MEXICO (COMPRA 2026-02)",
+      "amount_mxn": "-1250.00",
+      "transaction_type": "REFUND",
+      "account_label": "primary",
+      "is_recurring": false
+    },
+    {
+      "transaction_date": "2026-03-06",
+      "merchant_raw": "SORIANA HIPER POLANCO",
+      "amount_mxn": "2300.00",
+      "transaction_type": "EXPENSE",
+      "account_label": "primary",
+      "is_recurring": false
+    },
+    {
+      "transaction_date": "2026-03-10",
+      "merchant_raw": "CFE SUMINISTRADOR SERVICIOS BASICOS",
+      "amount_mxn": "1390.00",
+      "transaction_type": "EXPENSE",
+      "account_label": "primary",
+      "is_recurring": true
+    },
+    {
+      "transaction_date": "2026-03-15",
+      "merchant_raw": "AMAZON MEXICO MARKETPLACE",
+      "amount_mxn": "1850.00",
+      "transaction_type": "EXPENSE",
+      "account_label": "primary",
+      "is_recurring": false
+    }
+  ]
+}

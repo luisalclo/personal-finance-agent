@@ -1,0 +1,12 @@
+{
+  "id": "feb_2026_duplicate",
+  "file_name": "statement_2026_02_duplicate.pdf",
+  "scenario": "duplicate_statement_sha256",
+  "period": "2026-02",
+  "stated_total_mxn": "6460.00",
+  "is_password_protected": false,
+  "sha256": "0c8835b5d4f920c81485466873d00707fce6c0ebc154ded5fd08a5e97538d89b",
+  "duplicate_of": "statement_2026_02_normal.pdf",
+  "row_count": 7,
+  "synthetic_only": true
+}

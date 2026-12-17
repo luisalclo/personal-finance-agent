@@ -1,0 +1,45 @@
+{
+  "id": "feb_2026_internal_transfer",
+  "file_name": "statement_2026_02_internal_transfer.pdf",
+  "scenario": "internal_transfer_3day_exclusion",
+  "period": "2026-02",
+  "stated_total_mxn": "829.00",
+  "is_password_protected": false,
+  "sha256": "53d42b0faafd985c157d691a8e752d207ef1bef25faa0433f56677c5b1e6c19f",
+  "row_count": 4,
+  "synthetic_only": true,
+  "rows": [
+    {
+      "transaction_date": "2026-02-07",
+      "merchant_raw": "OXXO REFORMA 142",
+      "amount_mxn": "230.00",
+      "transaction_type": "EXPENSE",
+      "account_label": "checking_a",
+      "is_recurring": false
+    },
+    {
+      "transaction_date": "2026-02-10",
+      "merchant_raw": "TRASPASO ENTRE CUENTAS SPEI REF 8821",
+      "amount_mxn": "5000.00",
+      "transaction_type": "TRANSFER",
+      "account_label": "checking_a",
+      "is_recurring": false
+    },
+    {
+      "transaction_date": "2026-02-12",
+      "merchant_raw": "TRASPASO ENTRE CUENTAS SPEI REF 8821",
+      "amount_mxn": "-5000.00",
+      "transaction_type": "TRANSFER",
+      "account_label": "credit_b",
+      "is_recurring": false
+    },
+    {
+      "transaction_date": "2026-02-20",
+      "merchant_raw": "TELMEX INFINITUM HOGAR",
+      "amount_mxn": "599.00",
+      "transaction_type": "EXPENSE",
+      "account_label": "checking_a",
+      "is_recurring": true
+    }
+  ]
+}
