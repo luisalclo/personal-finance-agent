@@ -17,7 +17,7 @@ flowchart TB
         U0["U0: personal-finance-root-coordinator\nW0 (0 LLMs) · T01"]
         U1["U1: statement-intake-privacy-scrubber\nW1 (0 LLMs) · T02-T04\nModel Armor: Prompt Shield + DLP"]
         U2["U2: expense-entry-gate1-coordinator\nW2 (0 LLMs) · T05, T07, Gate 1 T08, T09"]
-        U6["U6: merchant-categorization-quarantine\nA1 (gemini-4-neon, tools=[], A2A)\nRule-of-Two Isolation · T06"]
+        U6["U6: merchant-categorization-quarantine\nA1 (gemini-3.1-flash-lite -> gemini-4-neon, tools=[], A2A)\nRule-of-Two Isolation · T06"]
         U3["U3: multi-period-ledger-memory-updater\nW3 (0 LLMs, Parallel WAIT_ALL) · T10-T14"]
         U4["U4: spending-insights-policy-verifier\nW4 + A2 (gemini-4-neon, tools=[])\nBounded Loop <=2 · T15-T17"]
         U5["U5: period-review-close-controller\nW5 (0 LLMs) · Gate 2 T18, T19, T20"]
@@ -73,9 +73,18 @@ All 7 units target **Vertex AI Agent Engine (`us-central1`)** with immutable `id
 | `U1` | `statement-intake-privacy-scrubber` | `W1` (`9d298d21530056a4`) | Sequential workflow | None | `T02`, `T03`, `T04` |
 | `U2` | `expense-entry-gate1-coordinator` | `W2` (`20cc348b71dda9d3`) | Sequential + `RemoteA2aAgent(A1)` + Gate 1 `T08` | None | `T05`, `T07`, `T08`, `T09` |
 | `U3` | `multi-period-ledger-memory-updater` | `W3` (`4835a6495da338f0`) | Parallel `WAIT_ALL` fan-in | None | `T10`–`T14` |
-| `U4` | `spending-insights-policy-verifier` | `W4` (`6fda2c7177cbe8a5`), `A2` (`f46bd0813f84a3bd`) | Bounded loop (max 2) + in-process `A2` | `gemini-4-neon` | `T15`, `T16`, `T17` |
+| `U4` | `spending-insights-policy-verifier` | `W4` (`6fda2c7177cbe8a5`), `A2` (`f46bd0813f84a3bd`) | Bounded loop (max 2) + in-process `A2` | `gemini-4-neon` (`DEEP_REASONING`) | `T15`, `T16`, `T17` |
 | `U5` | `period-review-close-controller` | `W5` (`e4a3039b58171b30`) | Sequential + Gate 2 `T18` | None | `T18`, `T19`, `T20` |
-| `U6` | `merchant-categorization-quarantine` | `A1` (`7402751095ba3d04`) | Isolated `LlmAgent(tools=[])` via `to_a2a` | `gemini-4-neon` | `T06` |
+| `U6` | `merchant-categorization-quarantine` | `A1` (`7402751095ba3d04`) | Isolated `LlmAgent(tools=[])` via `to_a2a` | `gemini-3.1-flash-lite` → `gemini-4-neon` (`ModelRouter`) | `T06` |
+
+### Dynamic Multi-Tier Model Routing (`shared/model_router.py`)
+
+Both AI agents use deterministic, auditable multi-tier GA model routing via `ModelRouter.select_model(...)` (all model calls run with `temperature=0.0`, `tools=[]`, `include_contents="none"`, Execution Modality 1):
+
+| Tier | GA Model (`Vertex AI global`) | Assigned Workload & Escalation Triggers |
+|---|---|---|
+| **`FAST_LOW_COST`** | `gemini-3.1-flash-lite` | Default for routine `A1` (`T06`) unmapped merchant categorization batches. |
+| **`DEEP_REASONING`** | `gemini-4-neon` | Dynamic escalation for `A1` (`T06`) when `attempt > 1` (schema/retry recovery), `max_amount_mxn > MXN 10,000`, `item_count >= 20`, or `prior_confidence < 0.85`; direct default for all `A2` (`T15`) multi-period spending insights synthesis. |
 
 ---
 

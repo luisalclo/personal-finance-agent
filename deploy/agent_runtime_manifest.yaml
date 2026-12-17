@@ -14,11 +14,18 @@ application:
     id: REQ-HOST-01
     multi_region_allowed: false
   model_policy:
-    unified_model: gemini-4-neon
-    model_location: global # Vertex AI publisher endpoint for gemini-4-neon; Agent Runtime pinned to us-central1
+    routing_strategy: dynamic_multi_tier
+    fast_low_cost_model: gemini-3.1-flash-lite
+    deep_reasoning_model: gemini-4-neon
+    model_location: global # Vertex AI publisher endpoint for GA Gemini models; Agent Runtime pinned to us-central1
     temperature: 0.0
     fallback_model: none
     execution_modality: modality_1_structured_json_only
+    a1_escalation_triggers:
+      - "attempt > 1 (schema/retry recovery)"
+      - "max_amount_mxn > 10000"
+      - "item_count >= 20"
+      - "prior_confidence < 0.85"
 
 immutable_runtime_settings:
   identity_type: AGENT_IDENTITY
@@ -314,6 +321,10 @@ units:
       - id: A2
         name: financial_insights_analyst
         model: gemini-4-neon
+        default_tier: deep_reasoning
+        deep_model: gemini-4-neon
+        model_location: global
+        dynamic_escalation: false
         temperature: 0.0
         include_contents: none
         active_tools: []
@@ -387,7 +398,12 @@ units:
     llm_agents:
       - id: A1
         name: merchant_categorizer
-        model: gemini-4-neon
+        model: gemini-3.1-flash-lite
+        default_tier: fast_low_cost
+        fast_model: gemini-3.1-flash-lite
+        deep_model: gemini-4-neon
+        model_location: global
+        dynamic_escalation: true
         temperature: 0.0
         include_contents: none
         active_tools: []
@@ -398,6 +414,7 @@ units:
         prompt_sha256: "c71995d1cdb87c400e6713903388bb524e247f4ea3f414c8cae04e863f965e3c"
         output_schema: CategorizedMerchantsOutput
     models:
+      - gemini-3.1-flash-lite
       - gemini-4-neon
     scaling:
       min_instances: 0

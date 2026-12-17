@@ -47,6 +47,15 @@ class SessionStore:
         *,
         ttl_days: int = DEFAULT_TTL_DAYS,
     ) -> None:
+        """Initialize the durable fail-closed session store.
+
+        Args:
+            store_path: Optional JSON file path for atomic disk persistence (None = in-memory).
+            ttl_days: Mandatory retention window in days (`1..730`, enforcing 24-month CONF-03 TTL).
+
+        Raises:
+            ValueError: When `ttl_days` falls outside `[1, 730]`.
+        """
         if not (1 <= ttl_days <= DEFAULT_TTL_DAYS):
             raise ValueError(f"CONF-03 violation: ttl_days must be in [1, {DEFAULT_TTL_DAYS}]")
         self.store_path = Path(store_path) if store_path is not None else None
@@ -95,7 +104,22 @@ class SessionStore:
         payload: dict[str, Any],
         now: datetime | None = None,
     ) -> PausedGateSession:
-        """Persist a new fail-closed durable gate pause."""
+        """Persist a new fail-closed durable gate pause with 24-month TTL.
+
+        Args:
+            session_key: Durable key (`intake_id` for T08 Gate 1, `YYYY-MM` period for T18 Gate 2).
+            gate_id: Human approval gate identifier (`"T08"` or `"T18"`).
+            unit_id: Originating workflow unit identifier (`"W2"` or `"W5"`).
+            trace_id: Distributed OpenTelemetry trace ID correlating the pause.
+            payload: Zero-PII gate review payload and workflow resume context.
+            now: Optional UTC timestamp override for deterministic testing.
+
+        Returns:
+            Newly persisted `PausedGateSession` in `PAUSED_PENDING_OWNER` state.
+
+        Raises:
+            PIIDetectedError: When unredacted banking PII is detected in `payload`.
+        """
         payload_json = json.dumps(payload, ensure_ascii=False, default=str)
         assert_zero_pii(payload_json, context=f"session_store.create_pause({gate_id})")
 
@@ -122,7 +146,15 @@ class SessionStore:
         session_key: str,
         gate_id: Literal["T08", "T18"],
     ) -> PausedGateSession | None:
-        """Fetch a gate session by (gate_id, session_key)."""
+        """Fetch a durable gate session by `(gate_id, session_key)`.
+
+        Args:
+            session_key: Durable session key (`intake_id` or `YYYY-MM` period).
+            gate_id: Gate identifier (`"T08"` or `"T18"`).
+
+        Returns:
+            Matching `PausedGateSession` if present, otherwise `None`.
+        """
         ck = self._compound_key(gate_id, session_key)
         with self._lock:
             return self._sessions.get(ck)
@@ -133,7 +165,15 @@ class SessionStore:
         gate_id: Literal["T08", "T18"] | None = None,
         status: str | None = None,
     ) -> list[PausedGateSession]:
-        """List stored gate sessions with optional gate_id and status filters."""
+        """List stored gate sessions with optional `gate_id` and `status` filters.
+
+        Args:
+            gate_id: Optional gate identifier filter (`"T08"` or `"T18"`).
+            status: Optional status filter (e.g., `"PAUSED_PENDING_OWNER"`).
+
+        Returns:
+            List of matching `PausedGateSession` records sorted by `created_at`.
+        """
         with self._lock:
             results = list(self._sessions.values())
         if gate_id is not None:
@@ -145,7 +185,14 @@ class SessionStore:
     def list_pending(
         self, gate_id: Literal["T08", "T18"] | None = None
     ) -> list[PausedGateSession]:
-        """List all gates currently paused awaiting Luis Alcantara's decision."""
+        """List all gates currently paused awaiting Luis Alcantara's decision.
+
+        Args:
+            gate_id: Optional gate identifier filter (`"T08"` or `"T18"`).
+
+        Returns:
+            Sorted list of `PausedGateSession` records in `PAUSED_PENDING_OWNER` state.
+        """
         return self.list_sessions(gate_id=gate_id, status="PAUSED_PENDING_OWNER")
 
     def pending_hours(
@@ -154,7 +201,19 @@ class SessionStore:
         gate_id: Literal["T08", "T18"],
         now: datetime | None = None,
     ) -> float:
-        """Compute elapsed hours since the gate pause was created."""
+        """Compute elapsed hours since a durable gate pause was created.
+
+        Args:
+            session_key: Durable session key (`intake_id` or `YYYY-MM` period).
+            gate_id: Gate identifier (`"T08"` or `"T18"`).
+            now: Optional UTC reference timestamp for deterministic testing.
+
+        Returns:
+            Non-negative elapsed duration in hours.
+
+        Raises:
+            SessionStoreError: When the requested gate session does not exist.
+        """
         session = self.get_session(session_key, gate_id)
         if session is None:
             raise SessionStoreError(f"Gate session not found: {gate_id}:{session_key}")
@@ -167,7 +226,19 @@ class SessionStore:
         gate_id: Literal["T08", "T18"],
         sent_at: datetime | None = None,
     ) -> PausedGateSession:
-        """Record that the 24h non-blocking reminder was sent WITHOUT mutating gate status."""
+        """Record that the 24h non-blocking reminder was sent WITHOUT mutating gate status.
+
+        Args:
+            session_key: Durable session key (`intake_id` or `YYYY-MM` period).
+            gate_id: Gate identifier (`"T08"` or `"T18"`).
+            sent_at: Optional UTC timestamp when the reminder was dispatched.
+
+        Returns:
+            Updated `PausedGateSession` with `status` unchanged (`PAUSED_PENDING_OWNER`).
+
+        Raises:
+            SessionStoreError: When the session is missing or no longer pending.
+        """
         ck = self._compound_key(gate_id, session_key)
         with self._lock:
             session = self._sessions.get(ck)
@@ -193,7 +264,23 @@ class SessionStore:
         decision: dict[str, Any],
         resumed_at: datetime | None = None,
     ) -> PausedGateSession:
-        """Transition a paused gate session after signed owner decision verification."""
+        """Transition a paused gate session after signed owner decision verification.
+
+        Args:
+            session_key: Durable session key (`intake_id` or `YYYY-MM` period).
+            gate_id: Gate identifier (`"T08"` or `"T18"`).
+            new_status: Terminal resumed status (`RESUMED_APPROVED`, `RESUMED_REJECTED`,
+                or `RESUMED_HELD_OPEN`).
+            decision: Zero-PII serialized owner decision dictionary.
+            resumed_at: Optional UTC timestamp of gate resolution.
+
+        Returns:
+            Updated `PausedGateSession` with `decision` and `resumed_at` persisted.
+
+        Raises:
+            SessionStoreError: When the session does not exist or is already resolved.
+            PIIDetectedError: When unredacted PII is detected in `decision`.
+        """
         decision_json = json.dumps(decision, ensure_ascii=False, default=str)
         assert_zero_pii(decision_json, context=f"session_store.complete_session({gate_id})")
 
@@ -218,7 +305,14 @@ class SessionStore:
             return updated
 
     def purge_expired(self, now: datetime | None = None) -> int:
-        """Delete sessions whose 24-month TTL has elapsed."""
+        """Delete sessions whose 24-month TTL (`expires_at`) has elapsed.
+
+        Args:
+            now: Optional UTC cutoff timestamp.
+
+        Returns:
+            Count of expired sessions purged.
+        """
         cutoff = _utc_now(now)
         with self._lock:
             expired_keys = [
@@ -231,7 +325,15 @@ class SessionStore:
         return len(expired_keys)
 
     def save_checkpoint(self, key: str, data: dict[str, Any]) -> None:
-        """Save an auxiliary scrubbed workflow checkpoint keyed by intake_id or period."""
+        """Save an auxiliary scrubbed workflow checkpoint keyed by `intake_id` or `period`.
+
+        Args:
+            key: Opaque checkpoint key.
+            data: Zero-PII JSON-serializable workflow state dictionary.
+
+        Raises:
+            PIIDetectedError: When unredacted banking PII is detected in `data`.
+        """
         serialized = json.dumps(data, ensure_ascii=False, default=str)
         assert_zero_pii(serialized, context=f"session_store.save_checkpoint({key})")
         with self._lock:
@@ -239,7 +341,14 @@ class SessionStore:
             self._persist()
 
     def load_checkpoint(self, key: str) -> dict[str, Any] | None:
-        """Load an auxiliary workflow checkpoint if present."""
+        """Load an auxiliary workflow checkpoint if present.
+
+        Args:
+            key: Opaque checkpoint key.
+
+        Returns:
+            Shallow copy of the stored checkpoint dictionary, or `None` if absent.
+        """
         with self._lock:
             cp = self._checkpoints.get(key)
             return dict(cp) if cp is not None else None

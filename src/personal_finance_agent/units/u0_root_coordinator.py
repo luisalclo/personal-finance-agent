@@ -33,6 +33,7 @@ from personal_finance_agent.schemas.tool_models import (
 from personal_finance_agent.shared.audit_writer import AuditWriter
 from personal_finance_agent.shared.config import CONTRACT_HASHES, AppConfig, load_config
 from personal_finance_agent.shared.gate_callbacks import GateCallbackHandler
+from personal_finance_agent.shared.model_router import ModelRouter
 from personal_finance_agent.shared.session_store import SessionStore
 from personal_finance_agent.tools.registry import ToolRegistry
 from personal_finance_agent.units.u1_intake_scrubber import (
@@ -157,6 +158,7 @@ class PersonalFinanceRootCoordinator:
         u4: SpendingInsightsPolicyVerifier | None = None,
         u5: PeriodReviewCloseController | None = None,
         u6: MerchantCategorizationQuarantine | None = None,
+        model_router: ModelRouter | None = None,
         use_live_llm: bool = False,
     ) -> None:
         if not guard_root_no_llm_readonly_watch(has_llm=self.has_llm, write_attempt=False):
@@ -167,10 +169,12 @@ class PersonalFinanceRootCoordinator:
         self.gate_callbacks = gate_callbacks
         self.config = config or tool_registry.config or load_config()
         self.audit_writer: AuditWriter = tool_registry.pipeline.audit_writer
+        self.model_router: ModelRouter = model_router or ModelRouter(self.config)
 
         self.u6 = u6 or MerchantCategorizationQuarantine(
             config=self.config,
             audit_writer=self.audit_writer,
+            model_router=self.model_router,
             use_live_llm=use_live_llm,
         )
         self.u1 = u1 or StatementIntakePrivacyScrubber(
@@ -196,6 +200,7 @@ class PersonalFinanceRootCoordinator:
             tool_pipeline=self.tool_registry.pipeline,
             audit_writer=self.audit_writer,
             tool_registry=self.tool_registry,
+            model_router=self.model_router,
             use_live_llm=use_live_llm,
         )
         self.u5 = u5 or PeriodReviewCloseController(

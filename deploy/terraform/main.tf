@@ -83,7 +83,9 @@ locals {
       identity_type        = "AGENT_IDENTITY"
       agent_gateway_config = "enabled"
       memory_bank          = "disabled"
-      model_id             = var.a1_model_id
+      model_id             = var.a1_fast_model_id
+      escalation_model_id  = var.a1_model_id
+      dynamic_escalation   = true
       execution_modality   = "modality_1_structured_json_only" # Stage 6 ASI05
       cmek_key_id          = google_kms_crypto_key.pfa_cmek_hsm.id
       contracts = {

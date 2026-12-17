@@ -85,6 +85,13 @@ class ToolPipeline:
         *,
         clock: Callable[[], float] | None = None,
     ) -> None:
+        """Initialize the 5-stage deterministic tool execution pipeline.
+
+        Args:
+            policy_engine: Fail-closed `PolicyEngine` evaluating the 9 OPA governance rules.
+            audit_writer: Zero-PII write-ahead `AuditWriter` logging intents and outcomes.
+            clock: Optional monotonic clock callable for deterministic rate-limit testing.
+        """
         self.policy_engine = policy_engine
         self.audit_writer = audit_writer
         self._clock = clock or time.monotonic
@@ -126,7 +133,35 @@ class ToolPipeline:
         audit_metadata: dict[str, Any] | None = None,
         max_retries: int = 0,
     ) -> ToolExecutionResult[TOut]:
-        """Run a single-system tool through all 5 mandatory governance stages."""
+        """Run a single-system tool through all 5 mandatory governance stages.
+
+        Args:
+            spec: Declarative `ToolSpec` metadata (`allowed_callers`, `llm_callable=False`,
+                rate limit).
+            envelope: Runtime correlation and identity envelope for the invoking workflow unit.
+            phase: Lifecycle phase name recorded on audit events.
+            idempotency_key: Deterministic non-empty key preventing duplicate tool side effects.
+            handler: Zero-argument callable executing the validated backing tool adapter.
+            guard_fn: Optional Stage 1 pure-Python guard predicate (fail-closed on False/exception).
+            guard_name: Human-readable guard name reported on denial.
+            policy_rule: Optional Stage 2 OPA rule name evaluated via `PolicyEngine`.
+            policy_input: Structured input dictionary passed to `policy_rule`.
+            audit_metadata: Optional zero-PII metadata merged onto write-ahead & outcome events.
+            max_retries: Number of retries for transient execution errors before DLQ routing.
+
+        Returns:
+            `ToolExecutionResult` containing the tool output, idempotency replay flag,
+            policy decision, and correlated intent/outcome audit events.
+
+        Raises:
+            ToolPipelineError: When `idempotency_key` is empty.
+            UnauthorizedCallerError: When an LLM agent (`A1`/`A2`) or unlisted caller
+                invokes the tool.
+            RateLimitExceededError: When the per-minute tool rate limit is exceeded.
+            GuardDeniedError: When `guard_fn` returns False or raises.
+            PolicyDeniedError: When `policy_rule` denies or fails closed.
+            AuditWriteError: When Stage 3 write-ahead audit persistence fails or detects PII.
+        """
         if not idempotency_key or not idempotency_key.strip():
             raise ToolPipelineError("idempotency_key must be non-empty.")
 

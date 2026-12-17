@@ -66,6 +66,27 @@ def test_all_schema_models_enforce_extra_forbid(
         )
 
 
+def test_every_schema_field_has_explicit_description(
+    strict_model_classes: list[type[Any]],
+) -> None:
+    """Tool & Interface Design rubric: 100% of Pydantic fields carry explicit descriptions."""
+    from personal_finance_agent.shared.audit_writer import AuditEvent
+    from personal_finance_agent.shared.model_router import ModelRouteDecision
+
+    all_models = [*strict_model_classes, AuditEvent, ModelRouteDecision]
+    total_fields = 0
+    missing: list[str] = []
+    for model_cls in all_models:
+        for field_name, field_info in model_cls.model_fields.items():
+            total_fields += 1
+            desc = (field_info.description or "").strip()
+            if len(desc) < 10:
+                missing.append(f"{model_cls.__name__}.{field_name}")
+
+    assert total_fields >= 250
+    assert not missing, f"Fields missing explicit descriptions: {missing}"
+
+
 def test_zero_pii_fields_in_all_schema_definitions(
     strict_model_classes: list[type[Any]],
 ) -> None:

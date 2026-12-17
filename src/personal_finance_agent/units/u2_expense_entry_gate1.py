@@ -766,9 +766,7 @@ class ExpenseEntryGate1Coordinator:
         )
         pre_decision = GateOneDecisionPayload.model_validate(pre_parsed)
         pre_decision_map = {d.line_id: d for d in pre_decision.item_decisions}
-        missing_decisions = [
-            f.line_id for f in flagged_items if f.line_id not in pre_decision_map
-        ]
+        missing_decisions = [f.line_id for f in flagged_items if f.line_id not in pre_decision_map]
         if missing_decisions:
             raise ValueError(
                 f"Gate 1 decision missing dispositions for flagged line_ids: {missing_decisions}"

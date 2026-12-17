@@ -1,7 +1,8 @@
 """Application configuration for Personal Finance Agent.
 
 Loads environment settings cleanly with zero hardcoded credentials.
-Enforces us-central1 hosting region and gemini-4-neon unified model defaults.
+Enforces us-central1 hosting region and dynamic multi-tier GA Gemini
+model defaults (`gemini-3.1-flash-lite` fast tier + `gemini-4-neon` deep tier).
 """
 
 from __future__ import annotations
@@ -12,9 +13,16 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any, Literal
 
-DEFAULT_MODEL_NAME = "gemini-4-neon"
+DEFAULT_FAST_MODEL_NAME = "gemini-3.1-flash-lite"
+DEFAULT_FAST_MODEL_LOCATION = "global"
+DEFAULT_DEEP_MODEL_NAME = "gemini-4-neon"
+DEFAULT_DEEP_MODEL_LOCATION = "global"
+
+# Backwards-compatible aliases referencing the deep-reasoning GA model ceiling
+DEFAULT_MODEL_NAME = DEFAULT_DEEP_MODEL_NAME
+DEFAULT_MODEL_LOCATION = DEFAULT_DEEP_MODEL_LOCATION
+
 DEFAULT_LOCATION = "us-central1"
-DEFAULT_MODEL_LOCATION = "global"
 DEFAULT_OWNER_NAME = "Luis Alcantara"
 DEFAULT_DEV_HMAC_SECRET = "local-dev-only-hmac-secret-replace-in-secret-manager"  # noqa: S105
 
@@ -54,8 +62,10 @@ class AppConfig:
     runtime_mode: Literal["local", "vertex_agent_runtime"] = "local"
     gcp_project: str | None = None
     gcp_location: str = DEFAULT_LOCATION
-    model_location: str = DEFAULT_MODEL_LOCATION
-    model_name: str = DEFAULT_MODEL_NAME
+    fast_model_name: str = DEFAULT_FAST_MODEL_NAME
+    fast_model_location: str = DEFAULT_FAST_MODEL_LOCATION
+    deep_model_name: str = DEFAULT_DEEP_MODEL_NAME
+    deep_model_location: str = DEFAULT_DEEP_MODEL_LOCATION
     model_temperature: float = 0.0
     owner_name: str = DEFAULT_OWNER_NAME
     mxn_review_threshold: Decimal = Decimal("10000.00")
@@ -73,6 +83,16 @@ class AppConfig:
     bigquery_audit_table: str = "personal_finance_audit.agent_events"
     cmek_key_resource: str | None = None
     a1_remote_a2a_url: str | None = None
+
+    @property
+    def model_name(self) -> str:
+        """Backwards-compatible alias returning `deep_model_name` (`gemini-4-neon`)."""
+        return self.deep_model_name
+
+    @property
+    def model_location(self) -> str:
+        """Backwards-compatible alias returning `deep_model_location` (`global`)."""
+        return self.deep_model_location
 
     def __post_init__(self) -> None:
         if self.gcp_location != DEFAULT_LOCATION:
@@ -97,7 +117,14 @@ class AppConfig:
                 )
 
     def agent_identity_for(self, contract_id: str) -> str:
-        """Build deterministic system-attested Agent Identity URI for a unit."""
+        """Build a deterministic system-attested Agent Identity URI for a unit.
+
+        Args:
+            contract_id: Delegation contract identifier (e.g., `"W0"`..`"W5"`, `"A1"`, `"A2"`).
+
+        Returns:
+            Canonical Agent Identity principal URI scoped to the unit and hosting region.
+        """
         spec_id = UNIT_SPECS.get(contract_id, contract_id)
         project = self.gcp_project or "local-dev"
         return (
@@ -107,19 +134,48 @@ class AppConfig:
 
 
 def load_config(overrides: dict[str, Any] | None = None) -> AppConfig:
-    """Load AppConfig from environment variables with optional programmatic overrides."""
+    """Load `AppConfig` from environment variables with optional programmatic overrides.
+
+    Args:
+        overrides: Optional mapping of `AppConfig` field overrides (supports legacy
+            `model_name` / `model_location` keys mapped onto `deep_model_name` /
+            `deep_model_location`, and re-anchors default state sub-paths when
+            `state_dir` is overridden).
+
+    Returns:
+        Validated immutable `AppConfig` instance.
+
+    Raises:
+        ValueError: When regional (`REQ-HOST-01`), retention (`CONF-03`), or secret
+            (`REQ-12`) invariants are violated.
+    """
     state_dir = Path(os.environ.get("PFA_STATE_DIR", ".pfa_state"))
     runtime_mode_raw = os.environ.get("PFA_RUNTIME_MODE", "local").strip().lower()
     runtime_mode: Literal["local", "vertex_agent_runtime"] = (
         "vertex_agent_runtime" if runtime_mode_raw == "vertex_agent_runtime" else "local"
     )
 
+    deep_model_name = os.environ.get(
+        "PFA_DEEP_MODEL_NAME",
+        os.environ.get("PFA_MODEL_NAME", DEFAULT_DEEP_MODEL_NAME),
+    )
+    deep_model_location = os.environ.get(
+        "PFA_DEEP_MODEL_LOCATION",
+        os.environ.get("PFA_MODEL_LOCATION", DEFAULT_DEEP_MODEL_LOCATION),
+    )
+    fast_model_name = os.environ.get("PFA_FAST_MODEL_NAME", DEFAULT_FAST_MODEL_NAME)
+    fast_model_location = os.environ.get(
+        "PFA_FAST_MODEL_LOCATION", DEFAULT_FAST_MODEL_LOCATION
+    )
+
     kwargs: dict[str, Any] = {
         "runtime_mode": runtime_mode,
         "gcp_project": os.environ.get("GOOGLE_CLOUD_PROJECT") or None,
         "gcp_location": os.environ.get("GOOGLE_CLOUD_LOCATION", DEFAULT_LOCATION),
-        "model_location": os.environ.get("PFA_MODEL_LOCATION", DEFAULT_MODEL_LOCATION),
-        "model_name": os.environ.get("PFA_MODEL_NAME", DEFAULT_MODEL_NAME),
+        "fast_model_name": fast_model_name,
+        "fast_model_location": fast_model_location,
+        "deep_model_name": deep_model_name,
+        "deep_model_location": deep_model_location,
         "model_temperature": float(os.environ.get("PFA_MODEL_TEMPERATURE", "0.0")),
         "owner_name": os.environ.get("PFA_OWNER_NAME", DEFAULT_OWNER_NAME),
         "mxn_review_threshold": Decimal(
@@ -161,7 +217,11 @@ def load_config(overrides: dict[str, Any] | None = None) -> AppConfig:
 
     if overrides:
         for key, value in overrides.items():
-            if key in {"state_dir", "ledger_db_path", "audit_log_path", "session_store_path"}:
+            if key == "model_name":
+                kwargs["deep_model_name"] = value
+            elif key == "model_location":
+                kwargs["deep_model_location"] = value
+            elif key in {"state_dir", "ledger_db_path", "audit_log_path", "session_store_path"}:
                 kwargs[key] = Path(value) if value is not None else value
             else:
                 kwargs[key] = value

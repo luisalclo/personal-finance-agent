@@ -40,7 +40,32 @@ def ledger_ExpenseHistory_readNormalized(
     *,
     ledger_store: LedgerStoreProtocol,
 ) -> LedgerHistorySnapshot:
-    """T05: Read prior normalized expense hashes and recent rows for dedup & transfer checks."""
+    """T05: Read prior normalized expense hashes and recent rows for dedup & transfer checks.
+
+    Single-system read-only tool (`ledger-db-mcp` / `SRC-019`, `llm_callable=False`,
+    allowed caller: `W2`). Provides deterministic transaction hash history, recent
+    cross-account entries within `lookback_days` (for 3-day internal transfer exclusion),
+    and historical per-category `Decimal` MXN spending baselines.
+
+    Args:
+        payload (ReadNormalizedHistoryInput | dict[str, Any]): Strictly validated read
+            request containing:
+            - `period` (str, pattern `YYYY-MM`): Target statement period defining the
+              lookback window end date and prior-period baseline cutoff.
+            - `lookback_days` (int, 1..730, default `90`): Number of trailing calendar
+              days to include in `recent_transactions`.
+        ledger_store (LedgerStoreProtocol): Canonical Structured Expense Ledger backing
+            store scoped to read-only access on normalized expense rows.
+
+    Returns:
+        LedgerHistorySnapshot: Snapshot containing `known_hashes` (dedup keys),
+            `recent_transactions` (`list[HistoricalTransactionRef]`), and
+            `category_baselines_mxn` (`dict[str, Decimal]`).
+
+    Raises:
+        pydantic.ValidationError: If `payload` fails `ReadNormalizedHistoryInput` validation.
+        LedgerStoreError: If the underlying ledger read fails.
+    """
     req = (
         payload
         if isinstance(payload, ReadNormalizedHistoryInput)
@@ -54,7 +79,37 @@ def ledger_ExpenseRows_commitBatch(
     *,
     ledger_store: LedgerStoreProtocol,
 ) -> LedgerCommitReceipt:
-    """T10: Transactionally commit approved expense rows into an OPEN ledger period."""
+    """T10: Transactionally commit approved expense rows into an OPEN ledger period.
+
+    Single-system reversible-write tool (`ledger-db-mcp` / `SRC-019`, `llm_callable=False`,
+    allowed caller: `W3`). Performs a fail-closed zero-PII scan across the batch before
+    writing rows idempotently under composite primary key `(intake_id, transaction_hash)`
+    with `ON CONFLICT DO NOTHING`. Any write targeting a `CLOSED` period is rejected both
+    in application logic and by database-level triggers (`W3-B1`).
+
+    Args:
+        payload (CommitExpenseBatchInput | dict[str, Any]): Strictly validated commit
+            request containing:
+            - `intake_id` (str, 1..64 chars): Statement intake correlation ID forming the
+              first half of the composite ledger primary key.
+            - `period` (str, pattern `YYYY-MM`): Target `OPEN` financial posting month.
+            - `approved_items` (list[ApprovedExpenseItem], min_length=1): Routine and
+              Gate-1-approved scrubbed MXN expense/refund items with exact `Decimal`
+              `amount_mxn`, 64-hex `transaction_hash`, `category`, and `approved_by`.
+        ledger_store (LedgerStoreProtocol): Canonical Structured Expense Ledger store
+            enforcing open-period transactional writes.
+
+    Returns:
+        LedgerCommitReceipt: Commit receipt containing deterministic `commit_id`,
+            `committed_count`, `skipped_duplicate_count`, exact `Decimal`
+            `total_committed_mxn`, and UTC `committed_at` timestamp.
+
+    Raises:
+        pydantic.ValidationError: If `payload` fails `CommitExpenseBatchInput` validation.
+        PIIDetectedError: If any unredacted personal banking PII is found in the batch.
+        ClosedPeriodError: If `period` is already locked `CLOSED`.
+        LedgerStoreError: If `approved_items` is empty or the database transaction fails.
+    """
     req = (
         payload
         if isinstance(payload, CommitExpenseBatchInput)
@@ -74,7 +129,35 @@ def ledger_PeriodSummary_computeRollups(
     *,
     ledger_store: LedgerStoreProtocol,
 ) -> PeriodSummaryRecord:
-    """T11: Compute exact Decimal monthly, yearly, category, MoM, and YoY rollups."""
+    """T11: Compute exact Decimal monthly, yearly, category, MoM, and YoY rollups.
+
+    Single-system deterministic rollup tool (`ledger-db-mcp` / `SRC-019`,
+    `llm_callable=False`, allowed caller: `W3`). Aggregates committed ledger rows strictly
+    with Python `Decimal` / `NUMERIC(14,2)` arithmetic (zero float drift, zero LLM math),
+    sets `mom_change_pct` and `yoy_change_pct` to `None` whenever baseline spend is absent
+    or `MXN 0.00`, and asserts `MXN 0.00` parity between category sums and period total
+    (`W3-B2`).
+
+    Args:
+        payload (ComputeRollupsInput | dict[str, Any]): Strictly validated rollup request
+            containing:
+            - `commit_id` (str, 1..64 chars): Ledger commit identifier returned by T10
+              used as the idempotency prefix (`commit_id:rollups`).
+            - `period` (str, pattern `YYYY-MM`): Financial period to aggregate and store
+              in `period_summaries`.
+        ledger_store (LedgerStoreProtocol): Canonical Structured Expense Ledger store.
+
+    Returns:
+        PeriodSummaryRecord: Persisted rollup record containing `PeriodTotalsSummary`
+            (`total_expenses_mxn`, `category_totals_mxn`, nullable `mom_change_pct` and
+            `yoy_change_pct`), `yearly_total_mxn`, `category_shares_pct`,
+            `transaction_count`, and UTC `computed_at` timestamp.
+
+    Raises:
+        pydantic.ValidationError: If `payload` fails `ComputeRollupsInput` validation.
+        RollupParityError: If the sum of category totals deviates from `total_expenses_mxn`
+            by any non-zero `Decimal` amount (`W3-B2`).
+    """
     req = (
         payload
         if isinstance(payload, ComputeRollupsInput)
@@ -97,7 +180,40 @@ def ledger_FinancialPeriod_lockClosed(
     *,
     ledger_store: LedgerStoreProtocol,
 ) -> PeriodLockReceipt:
-    """T20: Apply owner-approved budget updates and irreversibly lock the financial period."""
+    """T20: Apply owner-approved budget updates and irreversibly lock the financial period.
+
+    Single-system irreversible-write tool (`ledger-db-mcp` / `SRC-019`,
+    `llm_callable=False`, allowed caller: `W5`). Enforces `guard_period_close_requires_gate2`
+    (`W5-B2`) so a period can only transition to `CLOSED` with explicit signed approval
+    from `Luis Alcantara`, atomically writes approved `budget_updates`, activates DB-level
+    CLOSED-period write triggers, and never deletes original Google Drive statements.
+
+    Args:
+        payload (LockClosedPeriodInput | dict[str, Any]): Strictly validated close-lock
+            request containing:
+            - `period` (str, pattern `YYYY-MM`): Financial period to lock irreversibly as
+              `CLOSED`.
+            - `approved_by` (str, 1..128 chars): Authenticated approver name; must equal
+              `"Luis Alcantara"`.
+            - `approved_at` (str, 1..64 chars): ISO-8601 UTC timestamp of the signed
+              Gate 2 (`T18`) approval decision.
+            - `close_approved` (bool): Explicit Gate 2 close confirmation flag; must be
+              `True` or the lock fails closed.
+            - `budget_updates` (list[BudgetTargetUpdate], default `[]`): Optional
+              owner-approved category budget cap updates (`category`, `target_mxn`,
+              `effective_period`) committed atomically with the period lock.
+        ledger_store (LedgerStoreProtocol): Canonical Structured Expense Ledger store.
+
+    Returns:
+        PeriodLockReceipt: Immutable close receipt with `period`, `status="CLOSED"`,
+            `closed_by`, `closed_at`, `budget_updates_applied`, and
+            `drive_statements_untouched=True`.
+
+    Raises:
+        pydantic.ValidationError: If `payload` fails `LockClosedPeriodInput` validation.
+        LedgerStoreError: If Gate 2 approval is missing, `approved_by` is not
+            `"Luis Alcantara"`, or `approved_at` is blank (`W5-B2`).
+    """
     req = (
         payload
         if isinstance(payload, LockClosedPeriodInput)

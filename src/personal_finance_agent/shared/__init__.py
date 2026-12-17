@@ -7,7 +7,11 @@ from personal_finance_agent.shared.audit_writer import (
 )
 from personal_finance_agent.shared.config import (
     CONTRACT_HASHES,
+    DEFAULT_DEEP_MODEL_LOCATION,
+    DEFAULT_DEEP_MODEL_NAME,
     DEFAULT_DEV_HMAC_SECRET,
+    DEFAULT_FAST_MODEL_LOCATION,
+    DEFAULT_FAST_MODEL_NAME,
     DEFAULT_LOCATION,
     DEFAULT_MODEL_LOCATION,
     DEFAULT_MODEL_NAME,
@@ -24,6 +28,12 @@ from personal_finance_agent.shared.gate_callbacks import (
     GateCallbackHandler,
     sign_gate_callback,
     verify_gate_callback,
+)
+from personal_finance_agent.shared.model_router import (
+    DEFAULT_LARGE_BATCH_THRESHOLD,
+    ModelRouteDecision,
+    ModelRouter,
+    ModelTier,
 )
 from personal_finance_agent.shared.session_store import (
     DEFAULT_TTL_DAYS,
@@ -44,13 +54,21 @@ from personal_finance_agent.shared.tool_pipeline import (
 __all__ = [
     "AppConfig",
     "CONTRACT_HASHES",
+    "DEFAULT_DEEP_MODEL_LOCATION",
+    "DEFAULT_DEEP_MODEL_NAME",
     "DEFAULT_DEV_HMAC_SECRET",
+    "DEFAULT_FAST_MODEL_LOCATION",
+    "DEFAULT_FAST_MODEL_NAME",
+    "DEFAULT_LARGE_BATCH_THRESHOLD",
     "DEFAULT_LOCATION",
     "DEFAULT_MODEL_LOCATION",
     "DEFAULT_MODEL_NAME",
     "DEFAULT_OWNER_NAME",
     "UNIT_SPECS",
     "load_config",
+    "ModelRouteDecision",
+    "ModelRouter",
+    "ModelTier",
     "AuditEvent",
     "AuditWriteError",
     "AuditWriter",

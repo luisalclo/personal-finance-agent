@@ -495,3 +495,280 @@ def test_u0_zero_llm_and_a1_a2_zero_tools_gemini_4_neon_modality1() -> None:
     assert a2.output_schema is DraftInsightsBriefOutput
     assert getattr(a2, "code_executor", None) is None
     assert A2_MODALITY == "MODALITY_1_STRUCTURED_JSON_ONLY"
+
+
+def test_model_router_fast_tier_and_all_dynamic_escalation_triggers() -> None:
+    """Orchestration rubric: A1 defaults to FAST_LOW_COST and dynamically escalates; A2 is DEEP."""
+    from decimal import Decimal
+
+    from personal_finance_agent.shared.config import (
+        DEFAULT_DEEP_MODEL_NAME,
+        DEFAULT_FAST_MODEL_NAME,
+    )
+    from personal_finance_agent.shared.model_router import (
+        ModelRouteDecision,
+        ModelRouter,
+        ModelTier,
+    )
+
+    cfg = load_config()
+    assert cfg.fast_model_name == DEFAULT_FAST_MODEL_NAME == "gemini-3.1-flash-lite"
+    assert cfg.deep_model_name == DEFAULT_DEEP_MODEL_NAME == "gemini-4-neon"
+    assert cfg.model_name == "gemini-4-neon"
+    assert cfg.fast_model_location == "global"
+    assert cfg.deep_model_location == "global"
+
+    router = ModelRouter(cfg)
+
+    # Routine A1 (T06) batch stays on FAST_LOW_COST (including exact boundary values)
+    routine = router.select_model(
+        "T06",
+        attempt=1,
+        item_count=19,
+        max_amount_mxn=Decimal("10000.00"),
+        prior_confidence=0.85,
+    )
+    assert isinstance(routine, ModelRouteDecision)
+    assert routine.tier == ModelTier.FAST_LOW_COST
+    assert routine.model_id == "gemini-3.1-flash-lite"
+    assert routine.model_location == "global"
+    assert routine.escalated is False
+
+    # Escalation trigger 1: retry attempt > 1
+    retry_route = router.select_model("A1", attempt=2, item_count=3)
+    assert retry_route.tier == ModelTier.DEEP_REASONING
+    assert retry_route.model_id == "gemini-4-neon"
+    assert retry_route.escalated is True
+    assert "retry_attempt=2" in retry_route.reason
+
+    # Escalation trigger 2: high-value > MXN 10,000
+    hv_route = router.select_model(
+        "T06", attempt=1, item_count=1, max_amount_mxn=Decimal("10000.01")
+    )
+    assert hv_route.tier == ModelTier.DEEP_REASONING
+    assert hv_route.model_id == "gemini-4-neon"
+    assert hv_route.escalated is True
+    assert "max_amount_mxn" in hv_route.reason
+
+    # Escalation trigger 3: large batch >= 20 items
+    batch_route = router.select_model("A1", attempt=1, item_count=20)
+    assert batch_route.tier == ModelTier.DEEP_REASONING
+    assert batch_route.model_id == "gemini-4-neon"
+    assert batch_route.escalated is True
+    assert "item_count=20" in batch_route.reason
+
+    # Escalation trigger 4: low prior confidence < 0.85
+    low_conf_route = router.select_model("T06", attempt=1, item_count=2, prior_confidence=0.84)
+    assert low_conf_route.tier == ModelTier.DEEP_REASONING
+    assert low_conf_route.model_id == "gemini-4-neon"
+    assert low_conf_route.escalated is True
+    assert "prior_confidence=0.84" in low_conf_route.reason
+
+    # A2 (T15) routes directly to DEEP_REASONING (escalated=False)
+    a2_route = router.select_model("T15", attempt=1)
+    assert a2_route.tier == ModelTier.DEEP_REASONING
+    assert a2_route.model_id == "gemini-4-neon"
+    assert a2_route.model_location == "global"
+    assert a2_route.escalated is False
+
+    # Invalid inputs fail closed
+    with pytest.raises(ValueError, match="Unsupported task_id"):
+        router.select_model("W0")
+    with pytest.raises(ValueError, match="attempt"):
+        router.select_model("T06", attempt=0)
+    with pytest.raises(ValueError, match="item_count"):
+        router.select_model("T06", item_count=-1)
+
+
+def test_u6_and_u4_wire_dynamic_multi_tier_routing_and_escalation(tmp_path: Path) -> None:
+    """Verify U6 (A1) routes routine->FAST and escalates->DEEP, while U4 (A2) routes->DEEP."""
+    from decimal import Decimal
+
+    from personal_finance_agent.schemas.finance_models import (
+        DEFAULT_ALLOWED_CATEGORIES,
+        AnalyticsContextInput,
+        CategorizedMerchantsOutput,
+        MerchantCategoryPrediction,
+        PeriodTotalsSummary,
+        ScrubbedExpenseLine,
+        UnmappedMerchantsInput,
+    )
+    from personal_finance_agent.shared.model_router import ModelTier
+    from personal_finance_agent.units.u4_insights_verifier import SpendingInsightsPolicyVerifier
+    from personal_finance_agent.units.u6_merchant_quarantine import (
+        A1AgentCard,
+        MerchantCategorizationQuarantine,
+    )
+
+    cfg = load_config({"state_dir": tmp_path / "router_state"})
+    audit = AuditWriter(log_path=cfg.audit_log_path)
+
+    # Verify A1 dual-tier ADK agents & AgentCard both enforce tools=[] & Modality 1
+    card = A1AgentCard()
+    assert card.model == "gemini-3.1-flash-lite"
+    assert card.escalation_model == "gemini-4-neon"
+    assert card.active_tools == ()
+
+    u6 = MerchantCategorizationQuarantine(config=cfg, audit_writer=audit)
+    assert u6.adk_agent_fast.model == "gemini-3.1-flash-lite"
+    assert u6.adk_agent_fast.tools == []
+    assert u6.adk_agent_deep.model == "gemini-4-neon"
+    assert u6.adk_agent_deep.tools == []
+
+    # 1. Routine small batch -> FAST_LOW_COST (gemini-3.1-flash-lite, escalated=False)
+    routine_req = UnmappedMerchantsInput(
+        intake_id="in-routine",
+        allowed_categories=list(DEFAULT_ALLOWED_CATEGORIES),
+        unmapped_items=[
+            ScrubbedExpenseLine(
+                line_id="R1",
+                transaction_date="2026-02-10",
+                merchant_scrubbed="CAFE QUENTIN ROMA",
+                amount_mxn=Decimal("220.00"),
+            )
+        ],
+    )
+    r_routine = u6.categorize(routine_req, trace_id="trace-r-routine")
+    assert r_routine.status == "ok"
+    assert r_routine.model_name == "gemini-3.1-flash-lite"
+    assert r_routine.model_tier == ModelTier.FAST_LOW_COST.value
+    assert r_routine.escalated is False
+
+    # 2. High-value (> MXN 10,000) -> escalates immediately to DEEP_REASONING (gemini-4-neon)
+    hv_req = UnmappedMerchantsInput(
+        intake_id="in-hv",
+        allowed_categories=list(DEFAULT_ALLOWED_CATEGORIES),
+        unmapped_items=[
+            ScrubbedExpenseLine(
+                line_id="HV1",
+                transaction_date="2026-02-12",
+                merchant_scrubbed="MACSTORE POLANCO LAPTOP",
+                amount_mxn=Decimal("24599.00"),
+            )
+        ],
+    )
+    r_hv = u6.categorize(hv_req, trace_id="trace-r-hv")
+    assert r_hv.status == "ok"
+    assert r_hv.model_name == "gemini-4-neon"
+    assert r_hv.model_tier == ModelTier.DEEP_REASONING.value
+    assert r_hv.escalated is True
+
+    # 3. Large batch (>= 20 items) -> escalates to DEEP_REASONING
+    large_items = [
+        ScrubbedExpenseLine(
+            line_id=f"B{idx:02d}",
+            transaction_date="2026-02-14",
+            merchant_scrubbed=f"CAFE ROMA BRANCH {idx}",
+            amount_mxn=Decimal("100.00"),
+        )
+        for idx in range(20)
+    ]
+    r_large = u6.categorize(
+        UnmappedMerchantsInput(
+            intake_id="in-large",
+            allowed_categories=list(DEFAULT_ALLOWED_CATEGORIES),
+            unmapped_items=large_items,
+        ),
+        trace_id="trace-r-large",
+    )
+    assert r_large.status == "ok"
+    assert r_large.model_name == "gemini-4-neon"
+    assert r_large.escalated is True
+
+    # 4. Schema retry (attempt 1 bad -> attempt 2 escalated to DEEP_REASONING)
+    class _RetryEscalationBackend:
+        def __init__(self) -> None:
+            self.seen_models: list[str | None] = []
+
+        def categorize(
+            self,
+            request: UnmappedMerchantsInput,
+            rendered_prompt: str,
+            *,
+            validation_feedback: str | None = None,
+            model_id: str | None = None,
+            model_location: str | None = None,
+        ) -> CategorizedMerchantsOutput | dict[str, object]:
+            del rendered_prompt, validation_feedback, model_location
+            self.seen_models.append(model_id)
+            if len(self.seen_models) == 1:
+                # Bad category forces schema/taxonomy retry
+                return {"intake_id": request.intake_id, "predictions": []}
+            return CategorizedMerchantsOutput(
+                intake_id=request.intake_id,
+                predictions=[
+                    MerchantCategoryPrediction(
+                        line_id=item.line_id,
+                        proposed_category="Dining & Coffee",
+                        confidence=0.92,
+                        rationale="Recovered on escalated deep-reasoning pass.",
+                    )
+                    for item in request.unmapped_items
+                ],
+            )
+
+    retry_backend = _RetryEscalationBackend()
+    u6_retry = MerchantCategorizationQuarantine(
+        config=cfg, audit_writer=audit, backend=retry_backend
+    )
+    r_retry = u6_retry.categorize(routine_req, trace_id="trace-r-retry")
+    assert r_retry.status == "ok"
+    assert r_retry.attempts == 2
+    assert retry_backend.seen_models == ["gemini-3.1-flash-lite", "gemini-4-neon"]
+    assert r_retry.model_name == "gemini-4-neon"
+    assert r_retry.escalated is True
+
+    # 5. Low confidence (< 0.85) on first pass triggers dynamic escalation to DEEP_REASONING
+    class _LowConfEscalationBackend:
+        def __init__(self) -> None:
+            self.seen_models: list[str | None] = []
+
+        def categorize(
+            self,
+            request: UnmappedMerchantsInput,
+            rendered_prompt: str,
+            *,
+            validation_feedback: str | None = None,
+            model_id: str | None = None,
+            model_location: str | None = None,
+        ) -> CategorizedMerchantsOutput:
+            del rendered_prompt, validation_feedback, model_location
+            self.seen_models.append(model_id)
+            conf = 0.65 if len(self.seen_models) == 1 else 0.93
+            return CategorizedMerchantsOutput(
+                intake_id=request.intake_id,
+                predictions=[
+                    MerchantCategoryPrediction(
+                        line_id=item.line_id,
+                        proposed_category="Dining & Coffee",
+                        confidence=conf,
+                        rationale="Refined on deep-reasoning pass.",
+                    )
+                    for item in request.unmapped_items
+                ],
+            )
+
+    low_conf_backend = _LowConfEscalationBackend()
+    u6_low = MerchantCategorizationQuarantine(
+        config=cfg, audit_writer=audit, backend=low_conf_backend
+    )
+    r_low = u6_low.categorize(routine_req, trace_id="trace-r-lowconf")
+    assert r_low.status == "ok"
+    assert low_conf_backend.seen_models == ["gemini-3.1-flash-lite", "gemini-4-neon"]
+    assert r_low.model_name == "gemini-4-neon"
+    assert r_low.escalated is True
+
+    # 6. U4 (A2) routes directly to DEEP_REASONING (gemini-4-neon)
+    u4 = SpendingInsightsPolicyVerifier(config=cfg, audit_writer=audit)
+    ctx = AnalyticsContextInput(
+        current_summary=PeriodTotalsSummary(
+            period="2026-02",
+            total_expenses_mxn=Decimal("6460.00"),
+            category_totals_mxn={"Groceries": Decimal("6460.00")},
+        )
+    )
+    r_a2 = u4.run(ctx, trace_id="trace-r-a2", deliver=False)
+    assert r_a2.status == "verified_not_delivered"
+    assert r_a2.model_name == "gemini-4-neon"
+    assert r_a2.model_tier == ModelTier.DEEP_REASONING.value
+    assert r_a2.route_decision is not None and r_a2.route_decision.escalated is False

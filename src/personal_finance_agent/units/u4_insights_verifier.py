@@ -19,6 +19,7 @@ Architecture & Security Invariants:
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 from collections.abc import Callable
@@ -61,10 +62,16 @@ from personal_finance_agent.schemas.tool_models import (
 from personal_finance_agent.shared.audit_writer import AuditWriter
 from personal_finance_agent.shared.config import (
     CONTRACT_HASHES,
+    DEFAULT_DEEP_MODEL_NAME,
     DEFAULT_MODEL_LOCATION,
     DEFAULT_MODEL_NAME,
     AppConfig,
     load_config,
+)
+from personal_finance_agent.shared.model_router import (
+    ModelRouteDecision,
+    ModelRouter,
+    ModelTier,
 )
 from personal_finance_agent.shared.tool_pipeline import ToolPipeline, ToolSpec
 
@@ -123,7 +130,9 @@ class W4InsightsResult:
     delivery_receipt: BriefDeliveryReceipt | None = None
     escalation_reason: str | None = None
     prompt_sha256_short: str = ""
-    model_name: str = DEFAULT_MODEL_NAME
+    model_name: str = DEFAULT_DEEP_MODEL_NAME
+    model_tier: str = ModelTier.DEEP_REASONING.value
+    route_decision: ModelRouteDecision | None = None
 
 
 class DeterministicInsightsBackend:
@@ -256,14 +265,14 @@ class VertexGeminiA2Backend:
         )
         self.api_key = api_key or os.environ.get("GEMINI_API_KEY")
 
-    def _create_client(self) -> Any:
+    def _create_client(self, *, location: str | None = None) -> Any:
         from google import genai
 
         if self.project:
             return genai.Client(
                 vertexai=True,
                 project=self.project,
-                location=self.model_location,
+                location=location or self.model_location,
             )
         if self.api_key:
             return genai.Client(api_key=self.api_key)
@@ -277,7 +286,25 @@ class VertexGeminiA2Backend:
         rendered_prompt: str,
         *,
         verification_feedback: str | None = None,
+        model_id: str | None = None,
+        model_location: str | None = None,
     ) -> str:
+        """Call Vertex AI / GenAI Gemini deep-reasoning tier for A2 insights synthesis.
+
+        Args:
+            context: Verified `AnalyticsContextInput` with deterministic MXN totals.
+            rendered_prompt: SHA-256-verified A2 prompt rendered with JSON analytics context.
+            verification_feedback: Optional T16 failure feedback on retry iteration 2.
+            model_id: Dynamic model selected by `ModelRouter` (`DEEP_REASONING`).
+            model_location: Vertex AI publisher location for the selected model.
+
+        Returns:
+            Raw JSON string matching `DraftInsightsBriefOutput`.
+
+        Raises:
+            ValueError: When the model returns empty output text.
+            RuntimeError: When neither `GOOGLE_CLOUD_PROJECT` nor `GEMINI_API_KEY` is set.
+        """
         prompt_text = rendered_prompt
         if verification_feedback:
             prompt_text = (
@@ -287,9 +314,10 @@ class VertexGeminiA2Backend:
                 f"for period={context.current_summary.period!r} and zero regulated advice."
             )
 
-        client = self._create_client()
+        selected_model = model_id or self.model_name
+        client = self._create_client(location=model_location)
         response = client.models.generate_content(
-            model=self.model_name,
+            model=selected_model,
             contents=prompt_text,
             config=genai_types.GenerateContentConfig(
                 temperature=self.temperature,
@@ -299,7 +327,7 @@ class VertexGeminiA2Backend:
         )
         text = getattr(response, "text", None)
         if not text:
-            raise ValueError("Empty response text returned by Gemini 4 Neon for A2.")
+            raise ValueError(f"Empty response text returned by {selected_model!r} for A2.")
         return str(text)
 
 
@@ -475,6 +503,7 @@ class SpendingInsightsPolicyVerifier:
         deliver_brief_handler: Callable[[DeliverInsightsBriefInput], BriefDeliveryReceipt]
         | None = None,
         backend: A2Backend | None = None,
+        model_router: ModelRouter | None = None,
         use_live_llm: bool = False,
     ) -> None:
         self.config = config or load_config()
@@ -486,6 +515,7 @@ class SpendingInsightsPolicyVerifier:
         self.tool_pipeline = tool_pipeline
         self.tool_registry = tool_registry
         self._deliver_brief_handler = deliver_brief_handler
+        self.model_router = model_router or ModelRouter(self.config)
         self.loaded_prompt: LoadedPrompt = load_verified_prompt("A2")
         self.adk_agent: LlmAgent = build_a2_agent(
             self.config, instruction_text=self.loaded_prompt.text
@@ -613,6 +643,24 @@ class SpendingInsightsPolicyVerifier:
             raise RuntimeError("T17 guard denied delivery of insights brief.")
         return handler()
 
+    def _invoke_backend(
+        self,
+        context: AnalyticsContextInput,
+        rendered_prompt: str,
+        *,
+        verification_feedback: str | None,
+        route: ModelRouteDecision,
+    ) -> DraftInsightsBriefOutput | dict[str, Any] | str:
+        params = inspect.signature(self._backend.synthesize).parameters
+        kwargs: dict[str, Any] = {"verification_feedback": verification_feedback}
+        if "model_id" in params:
+            kwargs["model_id"] = route.model_id
+        if "model_location" in params:
+            kwargs["model_location"] = route.model_location
+        if "route_decision" in params:
+            kwargs["route_decision"] = route
+        return self._backend.synthesize(context, rendered_prompt, **kwargs)
+
     def run(
         self,
         context: AnalyticsContextInput,
@@ -631,6 +679,7 @@ class SpendingInsightsPolicyVerifier:
         rendered_prompt = render_a2_prompt(context.model_dump(mode="json"))
 
         last_draft: DraftInsightsBriefOutput | None = None
+        last_route: ModelRouteDecision = self.model_router.select_model("T15", attempt=1)
         last_verification = T16VerificationResult(
             passed=False,
             numeric_parity_verified=False,
@@ -642,6 +691,8 @@ class SpendingInsightsPolicyVerifier:
         feedback: str | None = None
 
         for iteration in range(1, self.max_iterations + 1):
+            route = self.model_router.select_model("T15", attempt=iteration)
+            last_route = route
             self.audit_writer.write_intent(
                 a2_env,
                 action_name="audit_a2_insights_synthesis",
@@ -650,16 +701,20 @@ class SpendingInsightsPolicyVerifier:
                     "unit_id": UNIT_ID,
                     "period": period,
                     "iteration": iteration,
-                    "model": self.config.model_name,
+                    "model": route.model_id,
+                    "model_tier": route.tier.value,
+                    "model_location": route.model_location,
+                    "route_reason": route.reason,
                     "prompt_sha256_short": loaded.sha256_short,
                     "execution_modality": EXECUTION_MODALITY,
                 },
             )
             try:
-                raw_draft = self._backend.synthesize(
+                raw_draft = self._invoke_backend(
                     context,
                     rendered_prompt,
                     verification_feedback=feedback,
+                    route=route,
                 )
                 draft = self._parse_draft(raw_draft)
                 last_draft = draft
@@ -688,6 +743,8 @@ class SpendingInsightsPolicyVerifier:
                 metadata={
                     "period": period,
                     "iteration": iteration,
+                    "model": route.model_id,
+                    "model_tier": route.tier.value,
                     "parity_verified": verification.numeric_parity_verified,
                     "prohibited_advice": verification.prohibited_advice_detected,
                     "pii_clean": verification.pii_clean,
@@ -704,7 +761,9 @@ class SpendingInsightsPolicyVerifier:
                         verification=verification,
                         delivery_receipt=None,
                         prompt_sha256_short=loaded.sha256_short,
-                        model_name=self.config.model_name,
+                        model_name=route.model_id,
+                        model_tier=route.tier.value,
+                        route_decision=route,
                     )
 
                 receipt = self._deliver_via_t17(
@@ -722,6 +781,8 @@ class SpendingInsightsPolicyVerifier:
                         "period": period,
                         "delivery_id": receipt.delivery_id,
                         "iterations_used": iteration,
+                        "model": route.model_id,
+                        "model_tier": route.tier.value,
                     },
                 )
                 return W4InsightsResult(
@@ -732,7 +793,9 @@ class SpendingInsightsPolicyVerifier:
                     verification=verification,
                     delivery_receipt=receipt,
                     prompt_sha256_short=loaded.sha256_short,
-                    model_name=self.config.model_name,
+                    model_name=route.model_id,
+                    model_tier=route.tier.value,
+                    route_decision=route,
                 )
 
             feedback = "; ".join(verification.failure_reasons)
@@ -750,6 +813,8 @@ class SpendingInsightsPolicyVerifier:
             metadata={
                 "period": period,
                 "iterations_used": self.max_iterations,
+                "model": last_route.model_id,
+                "model_tier": last_route.tier.value,
                 "prohibited_advice": last_verification.prohibited_advice_detected,
                 "parity_verified": last_verification.numeric_parity_verified,
             },
@@ -763,5 +828,7 @@ class SpendingInsightsPolicyVerifier:
             delivery_receipt=None,
             escalation_reason=escalation_reason,
             prompt_sha256_short=loaded.sha256_short,
-            model_name=self.config.model_name,
+            model_name=last_route.model_id,
+            model_tier=last_route.tier.value,
+            route_decision=last_route,
         )

@@ -42,7 +42,14 @@ class LoadedPrompt:
 
 
 def compute_sha256_bytes(raw: bytes) -> str:
-    """Compute lowercase hexadecimal SHA-256 digest of raw bytes."""
+    """Compute lowercase hexadecimal SHA-256 digest of raw bytes.
+
+    Args:
+        raw: Byte sequence to hash.
+
+    Returns:
+        64-character lowercase SHA-256 hexadecimal digest string.
+    """
     return hashlib.sha256(raw).hexdigest()
 
 
@@ -50,7 +57,18 @@ def load_verified_prompt(
     contract_id: Literal["A1", "A2"],
     prompts_dir: Path | None = None,
 ) -> LoadedPrompt:
-    """Load and SHA-256 verify a pinned static prompt file (fail-closed)."""
+    """Load and SHA-256 verify a pinned static prompt file (fail-closed).
+
+    Args:
+        contract_id: Agent contract identifier (`"A1"` or `"A2"`).
+        prompts_dir: Optional override directory containing the prompt markdown files.
+
+    Returns:
+        `LoadedPrompt` with verified full and 16-char SHA-256 digests and decoded UTF-8 text.
+
+    Raises:
+        PromptIntegrityError: When the contract ID is unknown, file is missing, or hash mismatches.
+    """
     if contract_id not in PINNED_PROMPTS:
         raise PromptIntegrityError(f"Unknown prompt contract_id: {contract_id!r}")
 
@@ -82,7 +100,16 @@ def render_a1_prompt(
     unmapped_items: list[dict[str, Any]],
     prompts_dir: Path | None = None,
 ) -> str:
-    """Render the SHA-256-verified A1 prompt with structured JSON data blocks."""
+    """Render the SHA-256-verified A1 prompt with structured JSON data blocks.
+
+    Args:
+        allowed_categories: Trusted list of approved personal spending categories.
+        unmapped_items: Untrusted list of scrubbed expense item dictionaries.
+        prompts_dir: Optional directory override containing pinned prompts.
+
+    Returns:
+        Rendered prompt text ready for zero-tool A1 invocation.
+    """
     loaded = load_verified_prompt("A1", prompts_dir=prompts_dir)
     return loaded.text.format(
         allowed_categories=json.dumps(allowed_categories, ensure_ascii=False),
@@ -94,7 +121,15 @@ def render_a2_prompt(
     analytics_context: dict[str, Any],
     prompts_dir: Path | None = None,
 ) -> str:
-    """Render the SHA-256-verified A2 prompt with structured JSON analytics context."""
+    """Render the SHA-256-verified A2 prompt with structured JSON analytics context.
+
+    Args:
+        analytics_context: Trusted deterministic `AnalyticsContextInput` payload dict.
+        prompts_dir: Optional directory override containing pinned prompts.
+
+    Returns:
+        Rendered prompt text ready for zero-tool A2 invocation.
+    """
     loaded = load_verified_prompt("A2", prompts_dir=prompts_dir)
     return loaded.text.format(
         analytics_context=json.dumps(analytics_context, ensure_ascii=False, default=str),

@@ -188,6 +188,14 @@ class PolicyEngine:
         opa_sidecar_url: str | None = None,
         timeout_seconds: float = 3.0,
     ) -> None:
+        """Initialize the fail-closed governance policy engine.
+
+        Args:
+            opa_sidecar_url: Optional base URL for an external OPA sidecar
+                (e.g., `http://127.0.0.1:8181/v1/data/finance/governance`). When unset,
+                uses the embedded deterministic Python mirror of `finance_governance.rego`.
+            timeout_seconds: HTTP request timeout in seconds for OPA sidecar calls.
+        """
         self.opa_sidecar_url = opa_sidecar_url.rstrip("/") if opa_sidecar_url else None
         self.timeout_seconds = timeout_seconds
 
@@ -198,11 +206,22 @@ class PolicyEngine:
         *,
         raise_on_deny: bool = False,
     ) -> PolicyDecision:
-        """Evaluate a governance rule fail-closed.
+        """Evaluate one of the 9 governance policy rules fail-closed.
 
-        If `opa_sidecar_url` is configured, delegates to OPA HTTP API and fails
+        If `opa_sidecar_url` is configured, delegates to the OPA HTTP API and fails
         closed on any network/HTTP/schema error (never falls back to allow).
         Otherwise evaluates the exact deterministic Python mirror of the 9 Rego rules.
+
+        Args:
+            rule_name: Exact Rego rule name in `POLICY_RULES` (e.g., `allow_ledger_batch_commit`).
+            policy_input: Structured policy input dictionary matching the Rego rule schema.
+            raise_on_deny: When True, raises `PolicyEvaluationError` if the decision is denied.
+
+        Returns:
+            PolicyDecision with boolean verdict, engine identifier, and reason string.
+
+        Raises:
+            PolicyEvaluationError: When `raise_on_deny=True` and the policy evaluates to False.
         """
         if rule_name not in POLICY_RULES:
             decision = PolicyDecision(

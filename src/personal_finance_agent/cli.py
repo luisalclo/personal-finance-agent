@@ -78,6 +78,17 @@ def _cmd_demo(args: argparse.Namespace) -> int:
                 "step": "1_january_baseline_and_close",
                 "file": jan_pdf.name,
                 "ingest_status": jan_run.status,
+                "a1_model": (
+                    jan_run.w2.a1_result.model_name if jan_run.w2 and jan_run.w2.a1_result else None
+                ),
+                "a1_model_tier": (
+                    jan_run.w2.a1_result.model_tier if jan_run.w2 and jan_run.w2.a1_result else None
+                ),
+                "a1_escalated": (
+                    jan_run.w2.a1_result.escalated if jan_run.w2 and jan_run.w2.a1_result else False
+                ),
+                "a2_model": jan_run.w4.model_name if jan_run.w4 else None,
+                "a2_model_tier": jan_run.w4.model_tier if jan_run.w4 else None,
                 "close_status": jan_close.status,
                 "period_status": jan_close.w5.period_status if jan_close.w5 else "UNKNOWN",
             }
@@ -110,6 +121,15 @@ def _cmd_demo(args: argparse.Namespace) -> int:
             "initial_status": hv_run.status,
             "intake_id": hv_run.intake_id,
             "flagged_count": len(hv_run.w2.flagged_items) if hv_run.w2 else 0,
+            "a1_model": (
+                hv_run.w2.a1_result.model_name if hv_run.w2 and hv_run.w2.a1_result else None
+            ),
+            "a1_model_tier": (
+                hv_run.w2.a1_result.model_tier if hv_run.w2 and hv_run.w2.a1_result else None
+            ),
+            "a1_escalated": (
+                hv_run.w2.a1_result.escalated if hv_run.w2 and hv_run.w2.a1_result else False
+            ),
         }
         if hv_run.status == "paused_gate1" and hv_run.intake_id:
             reminder = app.send_gate1_reminder(hv_run.intake_id, pending_hours_override=24)

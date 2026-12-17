@@ -3,7 +3,10 @@
 
 Zero Cloud Run services are deployed or referenced. All 7 units (U0-U6) and the
 unified ADK root application target Vertex AI Agent Engine in us-central1 with:
-  - Unified model: gemini-4-neon (temperature=0.0, tools=[], include_contents="none")
+  - Dynamic multi-tier GA Gemini model routing (`ModelRouter`):
+      * FAST_LOW_COST: gemini-3.1-flash-lite (routine A1 merchant batches)
+      * DEEP_REASONING: gemini-4-neon (escalated A1 retries/high-value/large/low-conf + A2)
+      * Both agents run with temperature=0.0, tools=[], include_contents="none"
   - Immutable identity_type="AGENT_IDENTITY" and agent_gateway_config="enabled"
   - Optional CMEK EncryptionSpec binding (Stage 6 FC-15)
   - Fail-closed Stage 6 FC-01 semantic policy parity verification
@@ -41,6 +44,9 @@ SEMANTIC_POLICIES_PATH = (
 )
 
 VALID_UNITS = ("root", "all", "u0", "u1", "u2", "u3", "u4", "u5", "u6")
+ALLOWED_GA_MODELS = frozenset({"gemini-3.1-flash-lite", "gemini-4-neon"})
+DEFAULT_FAST_MODEL = "gemini-3.1-flash-lite"
+DEFAULT_DEEP_MODEL = "gemini-4-neon"
 DEFAULT_REQUIREMENTS = [
     "google-adk>=1.0.0",
     "google-genai>=1.10.0",
@@ -62,6 +68,8 @@ class UnitDeploymentPlan:
     description: str
     region: str
     model: str
+    fast_model: str
+    deep_model: str
     model_location: str
     identity_type: str
     agent_gateway_config: str
@@ -96,6 +104,18 @@ def validate_manifest_invariants(manifest: dict[str, Any]) -> list[str]:
     if app.get("region") != "us-central1":
         errors.append("application.region must be pinned to 'us-central1' (REQ-HOST-01)")
 
+    model_policy = app.get("model_policy", {})
+    if model_policy.get("routing_strategy") != "dynamic_multi_tier":
+        errors.append("application.model_policy.routing_strategy must be 'dynamic_multi_tier'")
+    if model_policy.get("fast_low_cost_model") != DEFAULT_FAST_MODEL:
+        errors.append(
+            f"application.model_policy.fast_low_cost_model must be '{DEFAULT_FAST_MODEL}'"
+        )
+    if model_policy.get("deep_reasoning_model") != DEFAULT_DEEP_MODEL:
+        errors.append(
+            f"application.model_policy.deep_reasoning_model must be '{DEFAULT_DEEP_MODEL}'"
+        )
+
     immutable = manifest.get("immutable_runtime_settings", {})
     if immutable.get("identity_type") != "AGENT_IDENTITY":
         errors.append("immutable_runtime_settings.identity_type must be 'AGENT_IDENTITY'")
@@ -123,8 +143,15 @@ def validate_manifest_invariants(manifest: dict[str, Any]) -> list[str]:
         if tag == "U0" and (unit.get("llm_agents") or unit.get("models")):
             errors.append("U0 must contain ZERO LLMs (DP2/X17)")
         for agent in unit.get("llm_agents", []):
-            if agent.get("model") != "gemini-4-neon":
-                errors.append(f"{tag}/{agent.get('id')}: model must be 'gemini-4-neon'")
+            if agent.get("model") not in ALLOWED_GA_MODELS:
+                errors.append(
+                    f"{tag}/{agent.get('id')}: model {agent.get('model')!r} not in "
+                    f"{sorted(ALLOWED_GA_MODELS)}"
+                )
+            if agent.get("id") == "A1" and not agent.get("dynamic_escalation"):
+                errors.append("U6/A1 must enable dynamic_escalation to gemini-4-neon")
+            if agent.get("id") == "A2" and agent.get("model") != DEFAULT_DEEP_MODEL:
+                errors.append(f"U4/A2 must use DEEP_REASONING model '{DEFAULT_DEEP_MODEL}'")
             if agent.get("active_tools"):
                 errors.append(f"{tag}/{agent.get('id')}: active_tools must be empty (DP5/ASI05)")
             if agent.get("include_contents") != "none":
@@ -168,6 +195,8 @@ def build_deployment_plans(
     *,
     unit_selector: str,
     region: str,
+    fast_model: str,
+    deep_model: str,
     model_location: str,
     identity_type: str,
     cmek_key: str | None,
@@ -183,7 +212,11 @@ def build_deployment_plans(
                 all_contracts[c["id"]] = c["hash"]
         env_vars = {
             "PFA_RUNTIME_MODE": "vertex_agent_runtime",
-            "PFA_MODEL_NAME": "gemini-4-neon",
+            "PFA_FAST_MODEL_NAME": fast_model,
+            "PFA_FAST_MODEL_LOCATION": model_location,
+            "PFA_DEEP_MODEL_NAME": deep_model,
+            "PFA_DEEP_MODEL_LOCATION": model_location,
+            "PFA_MODEL_NAME": deep_model,
             "PFA_MODEL_LOCATION": model_location,
             "GOOGLE_GENAI_USE_VERTEXAI": "TRUE",
             "PFA_HOSTING_REGION": region,
@@ -202,11 +235,14 @@ def build_deployment_plans(
                 display_name="personal-finance-agent",
                 description=(
                     "Personal Finance Agent (Google ADK on Vertex AI Agent Runtime, "
-                    "us-central1, unified gemini-4-neon, 6 workflows W0-W5, 2 zero-tool "
-                    "agents A1/A2, 15 tools, 2 fail-closed human gates T08/T18)."
+                    f"us-central1, dynamic multi-tier routing {fast_model} -> {deep_model}, "
+                    "6 workflows W0-W5, 2 zero-tool agents A1/A2, 15 tools, 2 fail-closed "
+                    "human gates T08/T18)."
                 ),
                 region=region,
-                model="gemini-4-neon",
+                model=deep_model,
+                fast_model=fast_model,
+                deep_model=deep_model,
                 model_location=model_location,
                 identity_type=identity_type,
                 agent_gateway_config="enabled",
@@ -234,7 +270,11 @@ def build_deployment_plans(
             "PFA_RUNTIME_MODE": "vertex_agent_runtime",
             "PFA_UNIT_TAG": unit["unit_tag"],
             "PFA_UNIT_SPEC_ID": unit["spec_id"],
-            "PFA_MODEL_NAME": "gemini-4-neon",
+            "PFA_FAST_MODEL_NAME": fast_model,
+            "PFA_FAST_MODEL_LOCATION": model_location,
+            "PFA_DEEP_MODEL_NAME": deep_model,
+            "PFA_DEEP_MODEL_LOCATION": model_location,
+            "PFA_MODEL_NAME": deep_model,
             "PFA_MODEL_LOCATION": model_location,
             "GOOGLE_GENAI_USE_VERTEXAI": "TRUE",
             "PFA_HOSTING_REGION": region,
@@ -242,6 +282,8 @@ def build_deployment_plans(
             "PFA_MEMORY_BANK": "disabled",
             "PFA_ENFORCER_FAILURE_MODE": "fail_closed",
         }
+        unit_models = unit.get("models") or []
+        primary_model = unit_models[0] if unit_models else "none"
         plans.append(
             UnitDeploymentPlan(
                 unit_key=tag,
@@ -252,7 +294,9 @@ def build_deployment_plans(
                     f"on Vertex AI Agent Runtime ({region}, contracts={contracts})."
                 ),
                 region=region,
-                model="gemini-4-neon" if unit.get("models") else "none",
+                model=primary_model,
+                fast_model=fast_model if unit_models else "none",
+                deep_model=deep_model if unit_models else "none",
                 model_location=model_location,
                 identity_type=identity_type,
                 agent_gateway_config=unit["agent_gateway_config"],
@@ -362,6 +406,8 @@ def deploy_plan_live(
         "identity_type": plan.identity_type,
         "agent_gateway_config": plan.agent_gateway_config,
         "model": plan.model,
+        "fast_model": plan.fast_model,
+        "deep_model": plan.deep_model,
         "model_location": plan.model_location,
         "cmek_bound": bool(plan.cmek_key),
         "contracts": plan.contracts,
@@ -391,9 +437,19 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Explicitly override REQ-HOST-01 us-central1 region pin.",
     )
     parser.add_argument(
+        "--fast-model",
+        default=os.getenv("PFA_FAST_MODEL_NAME", DEFAULT_FAST_MODEL),
+        help=f"GA fast/low-cost model for routine A1 batches (default: {DEFAULT_FAST_MODEL}).",
+    )
+    parser.add_argument(
+        "--deep-model",
+        default=os.getenv("PFA_DEEP_MODEL_NAME", DEFAULT_DEEP_MODEL),
+        help=f"GA deep reasoning model for escalated A1 and A2 (default: {DEFAULT_DEEP_MODEL}).",
+    )
+    parser.add_argument(
         "--model-location",
         default=os.getenv("PFA_MODEL_LOCATION", "global"),
-        help="Vertex AI publisher model location for gemini-4-neon (default: global).",
+        help="Vertex AI publisher model location for GA Gemini models (default: global).",
     )
     parser.add_argument(
         "--staging-bucket",
@@ -471,6 +527,8 @@ def main(argv: list[str] | None = None) -> int:
         manifest,
         unit_selector=args.unit,
         region=args.region,
+        fast_model=args.fast_model,
+        deep_model=args.deep_model,
         model_location=args.model_location,
         identity_type=args.identity_type,
         cmek_key=args.cmek_key,

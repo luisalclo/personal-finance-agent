@@ -28,19 +28,25 @@ variable "region" {
 }
 
 variable "model_location" {
-  description = "Vertex AI publisher model location for gemini-4-neon."
+  description = "Vertex AI publisher model location for GA Gemini tiers (gemini-3.1-flash-lite & gemini-4-neon)."
   type        = string
   default     = "global"
 }
 
+variable "a1_fast_model_id" {
+  description = "Pinned GA FAST_LOW_COST model for routine A1 Merchant Categorizer batches (U6)."
+  type        = string
+  default     = "gemini-3.1-flash-lite"
+}
+
 variable "a1_model_id" {
-  description = "Pinned GA model for A1 Merchant Categorizer (U6)."
+  description = "Pinned GA DEEP_REASONING escalation model for complex/high-value/retry A1 batches (U6)."
   type        = string
   default     = "gemini-4-neon"
 }
 
 variable "a2_model_id" {
-  description = "Pinned GA model for A2 Financial Insights Analyst (U4)."
+  description = "Pinned GA DEEP_REASONING model for A2 Financial Insights Analyst (U4)."
   type        = string
   default     = "gemini-4-neon"
 }

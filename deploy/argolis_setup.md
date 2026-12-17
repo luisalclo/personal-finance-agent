@@ -11,7 +11,9 @@ This guide configures a Google Cloud / Argolis project in **`us-central1`** to d
 ```bash
 export GOOGLE_CLOUD_PROJECT="<your-argolis-project-id>"
 export GOOGLE_CLOUD_LOCATION="us-central1"
-export PFA_MODEL_LOCATION="global"              # Vertex AI publisher endpoint for gemini-4-neon
+export PFA_FAST_MODEL_NAME="gemini-3.1-flash-lite" # GA FAST_LOW_COST tier (routine A1 batches)
+export PFA_DEEP_MODEL_NAME="gemini-4-neon"         # GA DEEP_REASONING tier (escalated A1 & A2)
+export PFA_MODEL_LOCATION="global"                 # Vertex AI publisher endpoint for GA Gemini tiers
 export PFA_STAGING_BUCKET="gs://${GOOGLE_CLOUD_PROJECT}_us-central1_cloudbuild"
 ```
 

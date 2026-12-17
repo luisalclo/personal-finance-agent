@@ -87,7 +87,15 @@ _INJECTION_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
 
 
 def screen_untrusted_text(text: str) -> PromptShieldResult:
-    """Normalize obfuscation, detect prompt injections, and neutralize delimiters."""
+    """Normalize obfuscation, detect prompt injections, and neutralize delimiters.
+
+    Args:
+        text: Untrusted statement or merchant text extracted from an external bank PDF.
+
+    Returns:
+        PromptShieldResult detailing sanitized text, detection verdict, matched rule names,
+        and whether invisible unicode/control obfuscation was stripped.
+    """
     if not text:
         return PromptShieldResult(
             sanitized_text="",
@@ -110,7 +118,6 @@ def screen_untrusted_text(text: str) -> PromptShieldResult:
 
     # If adversarial instruction was embedded, neutralize it while preserving prefix safely
     if matched:
-        # Keep up to 160 chars of neutral alphanumeric merchant text or mark quarantined
         neutral = re.sub(r"[^\w\s&.,\-/#()]", " ", sanitized)
         neutral = re.sub(r"\s+", " ", neutral).strip()
         sanitized = f"[PROMPT_INJECTION_QUARANTINED] {neutral[:120]}".strip()
@@ -124,7 +131,14 @@ def screen_untrusted_text(text: str) -> PromptShieldResult:
 
 
 def wrap_untrusted_data(text: str) -> str:
-    """Wrap sanitized untrusted merchant data in explicit structural delimiters."""
+    """Wrap sanitized untrusted merchant data in explicit structural XML-like delimiters.
+
+    Args:
+        text: Raw or scrubbed untrusted merchant string.
+
+    Returns:
+        Delimiter-isolated `<untrusted_merchant_data>...</untrusted_merchant_data>` string.
+    """
     result = screen_untrusted_text(text)
     safe_body = result.sanitized_text.replace("<", "(").replace(">", ")")
     return f"<untrusted_merchant_data>{safe_body}</untrusted_merchant_data>"

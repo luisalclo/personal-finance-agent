@@ -775,3 +775,69 @@ def test_drive_watch_folder_pagination_never_drops_multifile_arrivals(
         token = res.output.next_page_token
 
     assert seen == expected_ids
+
+
+def test_all_15_tools_and_registry_have_explicit_parameter_docstrings() -> None:
+    """Verify every tool function & ToolRegistry API explicitly documents all parameters."""
+    import inspect
+
+    from personal_finance_agent.tools import (
+        drive_archive,
+        finance_memory,
+        ledger_db,
+        personal_portal,
+        sheets_tracker,
+    )
+    from personal_finance_agent.tools import (
+        registry as registry_mod,
+    )
+
+    tool_modules = (
+        drive_archive,
+        ledger_db,
+        sheets_tracker,
+        finance_memory,
+        personal_portal,
+    )
+    tool_funcs: dict[str, object] = {}
+    for mod in tool_modules:
+        for name in TOOL_METADATA:
+            fn = getattr(mod, name, None)
+            if fn is not None:
+                tool_funcs[name] = fn
+
+    assert set(tool_funcs.keys()) == set(TOOL_METADATA.keys())
+
+    for tool_name, fn in tool_funcs.items():
+        doc = inspect.getdoc(fn) or ""
+        assert "Args:" in doc, f"{tool_name} docstring missing Args: section"
+        assert "Returns:" in doc, f"{tool_name} docstring missing Returns: section"
+
+        sig = inspect.signature(fn)  # type: ignore[arg-type]
+        for param_name in sig.parameters:
+            assert param_name in doc, (
+                f"{tool_name} docstring missing Python parameter {param_name!r}"
+            )
+
+        input_model = TOOL_METADATA[tool_name]["input_model"]
+        for field_name in input_model.model_fields:
+            assert field_name in doc, (
+                f"{tool_name} docstring missing input schema field {field_name!r}"
+            )
+
+    # Also verify ToolRegistry public methods and build_tool_registry factory
+    for label, target in (
+        ("ToolRegistry.invoke", registry_mod.ToolRegistry.invoke),
+        ("ToolRegistry.get", registry_mod.ToolRegistry.get),
+        ("ToolRegistry.get_spec", registry_mod.ToolRegistry.get_spec),
+        ("ToolRegistry.check_auth_scope", registry_mod.ToolRegistry.check_auth_scope),
+        ("ToolRegistry.build_idempotency_key", registry_mod.ToolRegistry.build_idempotency_key),
+        ("build_tool_registry", registry_mod.build_tool_registry),
+    ):
+        doc = inspect.getdoc(target) or ""
+        assert "Args:" in doc, f"{label} missing Args: section"
+        assert "Returns:" in doc, f"{label} missing Returns: section"
+        for param_name in inspect.signature(target).parameters:
+            if param_name == "self":
+                continue
+            assert param_name in doc, f"{label} missing parameter {param_name!r} in docstring"

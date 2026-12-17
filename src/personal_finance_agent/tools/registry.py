@@ -397,6 +397,25 @@ class ToolRegistry:
         pipeline: ToolPipeline,
         config: AppConfig | None = None,
     ) -> None:
+        """Initialize the governed registry wiring all 15 single-system tools to storage adapters.
+
+        Args:
+            drive_adapter (DriveArchiveAdapter): Read-only Google Drive (or local virtual)
+                statement archive adapter backing `T01`, `T02`, and `T04`.
+            ledger_store (LedgerStoreProtocol): Canonical Structured Expense Ledger store
+                backing `T05`, `T10`, `T11`, and `T20`.
+            memory_store (MemoryStoreProtocol): Financial Memory Store backing `T05`,
+                `T13`, and `T14` with pre-write PII scanning and 24-month TTL.
+            portal_store (PortalStoreProtocol): Personal Notification Portal adapter
+                backing owner-only notifications `T03`, `T09`, `T17`, and `T19`.
+            sheets_store (SheetsStoreProtocol): Expense spreadsheet adapter backing `T12`
+                while preserving custom user notes and formulas.
+            pipeline (ToolPipeline): Mandatory 5-stage execution pipeline enforcing
+                caller allow-list, rate limits, guards, OPA policy, write-ahead audit,
+                and idempotent execution.
+            config (AppConfig | None): Optional immutable application configuration;
+                defaults to `load_config()`.
+        """
         self.drive_adapter = drive_adapter
         self.ledger_store = ledger_store
         self.memory_store = memory_store
@@ -484,18 +503,50 @@ class ToolRegistry:
 
     @property
     def registrations(self) -> dict[str, ToolRegistration]:
+        """Return a shallow copy of all 15 tool registrations keyed by exact tool name."""
         return dict(self._registrations)
 
     def list_tool_names(self) -> list[str]:
+        """Return the ordered list of all 15 registered tool names.
+
+        Returns:
+            list[str]: Exact single-system tool identifiers matching `tool_contracts.yaml`.
+        """
         return list(self._registrations.keys())
 
     def get(self, tool_name: str) -> ToolRegistration:
+        """Retrieve the full `ToolRegistration` metadata and bound handler for `tool_name`.
+
+        Args:
+            tool_name (str): Exact registered tool identifier from `tool_contracts.yaml`
+                (e.g., `"ledger_ExpenseRows_commitBatch"`).
+
+        Returns:
+            ToolRegistration: Declarative governance metadata, Pydantic I/O schemas,
+                OPA policy rule name, and bound callable handler for the tool.
+
+        Raises:
+            UnknownToolError: If `tool_name` is not one of the 15 registered tools.
+        """
         reg = self._registrations.get(tool_name)
         if reg is None:
             raise UnknownToolError(f"Unknown tool: {tool_name!r}")
         return reg
 
     def get_spec(self, tool_name: str) -> ToolSpec:
+        """Retrieve the declarative `ToolSpec` governance descriptor for `tool_name`.
+
+        Args:
+            tool_name (str): Exact registered tool identifier from `tool_contracts.yaml`.
+
+        Returns:
+            ToolSpec: Frozen specification containing server, backing system,
+                `allowed_callers`, `side_effect`, `rate_limit_per_minute`, and
+                `llm_callable=False`.
+
+        Raises:
+            UnknownToolError: If `tool_name` is not registered.
+        """
         return self.get(tool_name).spec
 
     def check_auth_scope(
@@ -504,7 +555,23 @@ class ToolRegistry:
         caller_unit: str,
         required_scope_prefix: str | None = None,
     ) -> bool:
-        """Verify caller allow-list, llm_callable=False, and optional least-privilege scope."""
+        """Verify caller allow-list, `llm_callable=False`, and optional least-privilege scope.
+
+        Args:
+            tool_name (str): Exact registered tool identifier to authorize against.
+            caller_unit (str): Calling workflow or agent identifier (`W0`–`W5`, `A1`,
+                `A2`); LLM agents `A1` and `A2` are unconditionally denied (`DP5`).
+            required_scope_prefix (str | None): Optional required least-privilege scope
+                prefix (e.g., `"drive.readonly"` or `"ledger.write"`) that `auth_scope`
+                must start with.
+
+        Returns:
+            bool: `True` if `caller_unit` is permitted to invoke `tool_name` under the
+                requested scope, `False` otherwise.
+
+        Raises:
+            UnknownToolError: If `tool_name` is not registered.
+        """
         reg = self.get(tool_name)
         if reg.llm_callable or caller_unit in {"A1", "A2"}:
             return False
@@ -520,7 +587,20 @@ class ToolRegistry:
         payload: StrictModel,
         envelope: RuntimeEnvelope | None = None,
     ) -> str:
-        """Derive deterministic idempotency key following `tool_contracts.yaml`."""
+        """Derive a deterministic idempotency key following `tool_contracts.yaml`.
+
+        Args:
+            tool_name (str): Exact registered tool identifier whose key template is
+                applied (e.g., `intake_id:commit_batch`, `commit_id:rollups`,
+                `period:close_lock`).
+            payload (StrictModel): Validated Pydantic input model instance for `tool_name`.
+            envelope (RuntimeEnvelope | None): Optional runtime correlation envelope
+                providing `intake_id` or `period` context when not carried directly in
+                `payload` (e.g., `T05` history and rules lookups).
+
+        Returns:
+            str: Non-empty deterministic idempotency key string for `ToolPipeline`.
+        """
         data = payload.model_dump()
         env_intake = envelope.intake_id if envelope is not None else None
         env_period = envelope.period if envelope is not None else None
@@ -580,7 +660,53 @@ class ToolRegistry:
         expected_total_mxn: Decimal | None = None,
         target_workbook_id: str | None = None,
     ) -> ToolExecutionResult[Any]:
-        """Validate input, enforce scope & policy, and execute `tool_name` via ToolPipeline."""
+        """Validate inputs, enforce caller scope & OPA policy, and run `tool_name` via ToolPipeline.
+
+        Args:
+            tool_name (str): Exact registered single-system tool name from
+                `tool_contracts.yaml`.
+            payload (StrictModel | dict[str, Any]): Tool input payload validated strictly
+                against the tool's Pydantic `input_model` (`extra="forbid"`).
+            envelope (RuntimeEnvelope): Runtime correlation and identity envelope carrying
+                `trace_id`, `caller_unit`, `contract_id`, `contract_version_hash`,
+                `id1_on_behalf_of`, `id2_agent_identity`, and optional `intake_id`/`period`.
+            phase (str): Lifecycle phase identifier (e.g., `"P1"`–`"P5"`) recorded on
+                write-ahead and post-action zero-PII audit events.
+            idempotency_key (str | None): Optional explicit idempotency key override;
+                when omitted, derived automatically via `build_idempotency_key`.
+            guard_fn (Callable[[], bool] | None): Optional Stage-1 deterministic guard
+                predicate evaluated before OPA and tool execution (fail-closed on `False`
+                or exception).
+            guard_name (str): Human-readable identifier for `guard_fn` recorded in denial
+                errors and diagnostics. Defaults to `"inline_guard"`.
+            policy_input (dict[str, Any] | None): Structured input dictionary evaluated by
+                the tool's bound OPA Rego rule (`reg.policy_rule`). Required for all 8
+                policy-gated tools; omitting it causes OPA to deny fail-closed.
+            audit_metadata (dict[str, Any] | None): Optional additional zero-PII metadata
+                merged into Stage-3 intent and Stage-5 outcome audit records.
+            max_retries (int): Maximum bounded retry count for transient tool errors
+                before routing to `ToolPipeline.dead_letter_queue`. Defaults to `0`.
+            expected_total_mxn (Decimal | None): Optional canonical ledger period total in
+                MXN forwarded to `sheets_ExpenseTracker_syncTabs` (`T12`) for exact parity
+                enforcement.
+            target_workbook_id (str | None): Optional workbook identifier forwarded to
+                `sheets_ExpenseTracker_syncTabs` (`T12`) for workbook authorization check.
+
+        Returns:
+            ToolExecutionResult[Any]: Structured execution envelope containing `tool_name`,
+                `idempotency_key`, validated tool `output`, `trace_id`, `cached` replay
+                flag, `policy_decision`, `intent_event`, and `outcome_event`.
+
+        Raises:
+            UnknownToolError: If `tool_name` is not registered.
+            UnauthorizedCallerError: If `envelope.caller_unit` is an LLM (`A1`/`A2`) or
+                outside `allowed_callers`.
+            pydantic.ValidationError: If `payload` violates the tool's strict input schema.
+            GuardDeniedError: If `guard_fn` returns `False` or raises.
+            PolicyDeniedError: If the tool's bound OPA policy rule denies or fails closed.
+            RateLimitExceededError: If the tool's per-minute rate limit is exceeded.
+            AuditWriteError: If Stage-3 write-ahead audit logging fails (blocks execution).
+        """
         reg = self.get(tool_name)
         if not self.check_auth_scope(tool_name, envelope.caller_unit):
             raise UnauthorizedCallerError(
@@ -650,7 +776,39 @@ def build_tool_registry(
     audit_writer: AuditWriter | None = None,
     in_memory: bool = False,
 ) -> ToolRegistry:
-    """Factory creating a fully wired ToolRegistry with local defaults or custom adapters."""
+    """Create a fully wired `ToolRegistry` using local deterministic defaults or custom adapters.
+
+    Args:
+        config (AppConfig | None): Optional immutable application configuration; defaults
+            to `load_config()`.
+        drive_adapter (DriveArchiveAdapter | None): Optional Drive archive adapter
+            override; defaults to `LocalDriveArchiveAdapter` scoped to
+            `config.drive_folder_id`.
+        drive_folder_dir (str | Path | None): Optional local directory scanned read-only
+            by the default `LocalDriveArchiveAdapter` (ignored when `drive_adapter` is
+            provided).
+        ledger_store (LedgerStoreProtocol | None): Optional Structured Expense Ledger
+            override; defaults to `SQLiteLedgerStore` (`:memory:` if `in_memory=True`,
+            else `config.ledger_db_path`).
+        memory_store (MemoryStoreProtocol | None): Optional Financial Memory Store
+            override; defaults to `LocalMemoryStore`.
+        portal_store (PortalStoreProtocol | None): Optional Personal Notification Portal
+            override; defaults to `LocalPortalStore`.
+        sheets_store (SheetsStoreProtocol | None): Optional Expense Spreadsheet adapter
+            override; defaults to `LocalSheetsStore` bound to `config.sheets_workbook_id`.
+        pipeline (ToolPipeline | None): Optional pre-configured 5-stage `ToolPipeline`;
+            defaults to one built from `policy_engine` and `audit_writer`.
+        policy_engine (PolicyEngine | None): Optional OPA policy engine override (ignored
+            when `pipeline` is supplied).
+        audit_writer (AuditWriter | None): Optional zero-PII write-ahead `AuditWriter`
+            override (ignored when `pipeline` is supplied).
+        in_memory (bool): When `True`, configures default SQLite/JSONL/sheets adapters to
+            run purely in memory without touching disk. Defaults to `False`.
+
+    Returns:
+        ToolRegistry: Ready-to-use governed registry exposing all 15 `llm_callable=False`
+            tools and their bound backing stores.
+    """
     cfg = config or load_config()
     eff_policy = policy_engine or PolicyEngine(opa_sidecar_url=cfg.opa_sidecar_url)
     eff_audit = audit_writer or AuditWriter(log_path=None if in_memory else cfg.audit_log_path)

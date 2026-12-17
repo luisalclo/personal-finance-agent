@@ -549,3 +549,47 @@ def test_e2e_adk_root_agent_zero_llm_and_gate_semantics() -> None:
     assert "NEVER auto-approves" in gate_reply
     assert "NEVER auto-closes" in gate_reply
     assert "PAUSED_PENDING_OWNER" in gate_reply
+
+
+def test_e2e_dynamic_multi_tier_model_routing_and_escalation(tmp_config: AppConfig) -> None:
+    """E2E check: routine A1 uses FAST_LOW_COST, high-value A1 escalates, A2 uses DEEP_REASONING."""
+    from personal_finance_agent.shared.model_router import ModelTier
+
+    app = PersonalFinanceApp(config=tmp_config)
+    _seed_known_rules(app)
+
+    status = app.get_status()
+    assert status["model_routing_enabled"] is True
+    assert status["fast_model_name"] == "gemini-3.1-flash-lite"
+    assert status["deep_model_name"] == "gemini-4-neon"
+    assert status["u0_has_llm"] is False
+
+    # 1. Routine statement (normal Feb) -> A1 uses FAST_LOW_COST, A2 uses DEEP_REASONING
+    normal_run = app.run_statement(
+        FIXTURES_DIR / "statement_2026_02_normal.pdf",
+        open_gate2=False,
+    )
+    assert normal_run.status == "completed"
+    assert normal_run.w2 is not None and normal_run.w2.a1_result is not None
+    assert normal_run.w2.a1_result.model_name == "gemini-3.1-flash-lite"
+    assert normal_run.w2.a1_result.model_tier == ModelTier.FAST_LOW_COST.value
+    assert normal_run.w2.a1_result.escalated is False
+    assert normal_run.w4 is not None
+    assert normal_run.w4.model_name == "gemini-4-neon"
+    assert normal_run.w4.model_tier == ModelTier.DEEP_REASONING.value
+
+    # 2. High-value statement (MXN 24,599 > MXN 10,000) -> A1 dynamically escalates to gemini-4-neon
+    hv_run = app.run_statement(
+        FIXTURES_DIR / "statement_2026_02_high_value.pdf",
+        open_gate2=False,
+    )
+    assert hv_run.status == "paused_gate1"
+    assert hv_run.w2 is not None and hv_run.w2.a1_result is not None
+    assert hv_run.w2.a1_result.model_name == "gemini-4-neon"
+    assert hv_run.w2.a1_result.model_tier == ModelTier.DEEP_REASONING.value
+    assert hv_run.w2.a1_result.escalated is True
+
+    # 3. Root agent health check discloses both GA tiers cleanly
+    health = root_agent._handle_message("Health check: confirm model routing posture")
+    assert "gemini-3.1-flash-lite" in health
+    assert "gemini-4-neon" in health

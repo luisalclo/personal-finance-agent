@@ -64,7 +64,23 @@ def sign_gate_callback(
     timestamp: str | None = None,
     nonce: str | None = None,
 ) -> SignedGateCallback:
-    """Create an HMAC-SHA256 signed callback envelope for Gate 1 or Gate 2."""
+    """Create an HMAC-SHA256 signed callback envelope for Gate 1 (`T08`) or Gate 2 (`T18`).
+
+    Args:
+        gate_id: Target gate identifier (`"T08"` or `"T18"`).
+        session_key: Durable session key (`intake_id` for T08, `YYYY-MM` period for T18).
+        principal: Authenticated human principal name signing the decision.
+        payload: Pydantic decision model or JSON-serializable dictionary.
+        secret: Shared HMAC-SHA256 signing secret (injected from Secret Manager in prod).
+        timestamp: Optional ISO-8601 UTC signing timestamp (defaults to current UTC time).
+        nonce: Optional single-use hex nonce (defaults to 16 random bytes hex).
+
+    Returns:
+        `SignedGateCallback` carrying canonical JSON payload and 64-char hex HMAC signature.
+
+    Raises:
+        GateCallbackError: When `secret` is empty.
+    """
     if not secret:
         raise GateCallbackError("HMAC secret must be non-empty.")
 
@@ -98,7 +114,23 @@ def verify_gate_callback(
     max_clock_skew_seconds: int = 3600,
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    """Verify HMAC signature, sole-owner principal, timestamp freshness, and nonce uniqueness."""
+    """Verify HMAC signature, sole-owner principal, timestamp freshness, and nonce uniqueness.
+
+    Args:
+        callback: Incoming `SignedGateCallback` envelope to authenticate.
+        secret: Expected HMAC-SHA256 signing secret.
+        expected_owner: Sole authorized approver principal (default `"Luis Alcantara"`).
+        seen_nonces: Optional mutable set of consumed nonces for replay protection.
+        max_clock_skew_seconds: Maximum permitted difference in seconds from `now`.
+        now: Optional UTC reference timestamp for deterministic testing.
+
+    Returns:
+        Parsed JSON object dictionary from `callback.payload_json`.
+
+    Raises:
+        GateCallbackError: Fail-closed on bad principal, expired timestamp, replay nonce,
+            invalid HMAC signature, or malformed JSON payload.
+    """
     if not secret:
         raise GateCallbackError("Missing HMAC secret (fail-closed).")
 
@@ -160,6 +192,14 @@ class GateCallbackHandler:
         hmac_secret: str,
         owner_name: str = DEFAULT_OWNER_NAME,
     ) -> None:
+        """Initialize the stateful HMAC-verified gate callback handler.
+
+        Args:
+            session_store: Durable `SessionStore` holding paused T08/T18 gate sessions.
+            audit_writer: Zero-PII `AuditWriter` recording gate resume outcomes.
+            hmac_secret: Shared HMAC-SHA256 signing secret.
+            owner_name: Sole authorized human approver principal (`"Luis Alcantara"`).
+        """
         self.session_store = session_store
         self.audit_writer = audit_writer
         self.hmac_secret = hmac_secret
@@ -172,7 +212,15 @@ class GateCallbackHandler:
         }
 
     def evaluate_rubber_stamp(self, gate_id: Literal["T08", "T18"]) -> RubberStampMetrics:
-        """Compute rubber-stamp tripwire metrics for Gate 1 or Gate 2."""
+        """Compute rubber-stamp tripwire metrics for Gate 1 (`<3s`) or Gate 2 (`<5s`).
+
+        Args:
+            gate_id: Gate identifier (`"T08"` or `"T18"`) to evaluate.
+
+        Returns:
+            `RubberStampMetrics` indicating sample count, median review time, unchanged ratio,
+            and whether the rubber-stamp calibration tripwire fired.
+        """
         samples = self._review_history[gate_id]
         if not samples:
             return RubberStampMetrics(
@@ -214,7 +262,19 @@ class GateCallbackHandler:
         envelope: RuntimeEnvelope | None = None,
         now: datetime | None = None,
     ) -> tuple[PausedGateSession, GateOneDecisionPayload, RubberStampMetrics]:
-        """Verify HMAC + owner identity and resume Gate 1 (T08) in SessionStore."""
+        """Verify HMAC + owner identity and resume Gate 1 (`T08`) in `SessionStore`.
+
+        Args:
+            callback: Signed callback envelope targeting gate `"T08"`.
+            envelope: Optional `RuntimeEnvelope` for audit correlation.
+            now: Optional UTC timestamp override for deterministic testing.
+
+        Returns:
+            Tuple of `(updated_session, validated_decision, rubber_stamp_metrics)`.
+
+        Raises:
+            GateCallbackError: On wrong gate ID, failed auth/replay, or owner mismatch.
+        """
         if callback.gate_id != "T08":
             raise GateCallbackError(f"Expected gate_id 'T08', got {callback.gate_id!r}")
 
@@ -280,7 +340,19 @@ class GateCallbackHandler:
         envelope: RuntimeEnvelope | None = None,
         now: datetime | None = None,
     ) -> tuple[PausedGateSession, GateTwoDecisionPayload, RubberStampMetrics]:
-        """Verify HMAC + owner identity and resume Gate 2 (T18) in SessionStore."""
+        """Verify HMAC + owner identity and resume Gate 2 (`T18`) in `SessionStore`.
+
+        Args:
+            callback: Signed callback envelope targeting gate `"T18"`.
+            envelope: Optional `RuntimeEnvelope` for audit correlation.
+            now: Optional UTC timestamp override for deterministic testing.
+
+        Returns:
+            Tuple of `(updated_session, validated_decision, rubber_stamp_metrics)`.
+
+        Raises:
+            GateCallbackError: On wrong gate ID, failed auth/replay, or owner mismatch.
+        """
         if callback.gate_id != "T18":
             raise GateCallbackError(f"Expected gate_id 'T18', got {callback.gate_id!r}")
 

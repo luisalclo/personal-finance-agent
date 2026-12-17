@@ -42,15 +42,18 @@ from personal_finance_agent.schemas.tool_models import (
 from personal_finance_agent.shared.audit_writer import AuditWriter
 from personal_finance_agent.shared.config import (
     CONTRACT_HASHES,
+    DEFAULT_DEEP_MODEL_LOCATION,
+    DEFAULT_DEEP_MODEL_NAME,
+    DEFAULT_FAST_MODEL_LOCATION,
+    DEFAULT_FAST_MODEL_NAME,
     DEFAULT_LOCATION,
-    DEFAULT_MODEL_LOCATION,
-    DEFAULT_MODEL_NAME,
     DEFAULT_OWNER_NAME,
     UNIT_SPECS,
     AppConfig,
     load_config,
 )
 from personal_finance_agent.shared.gate_callbacks import GateCallbackHandler, sign_gate_callback
+from personal_finance_agent.shared.model_router import ModelRouter
 from personal_finance_agent.shared.session_store import SessionStore
 from personal_finance_agent.tools.drive_archive import LocalDriveArchiveAdapter
 from personal_finance_agent.tools.registry import ToolRegistry, build_tool_registry
@@ -86,17 +89,30 @@ def _extract_user_text(ctx: InvocationContext) -> str:
 
 
 def _build_health_and_governance_reply(unit_tag: str = "U0") -> str:
-    model_name = os.environ.get("PFA_MODEL_NAME", DEFAULT_MODEL_NAME)
-    model_loc = os.environ.get("PFA_MODEL_LOCATION", DEFAULT_MODEL_LOCATION)
+    fast_model = os.environ.get("PFA_FAST_MODEL_NAME", DEFAULT_FAST_MODEL_NAME)
+    fast_loc = os.environ.get("PFA_FAST_MODEL_LOCATION", DEFAULT_FAST_MODEL_LOCATION)
+    deep_model = os.environ.get(
+        "PFA_DEEP_MODEL_NAME",
+        os.environ.get("PFA_MODEL_NAME", DEFAULT_DEEP_MODEL_NAME),
+    )
+    deep_loc = os.environ.get(
+        "PFA_DEEP_MODEL_LOCATION",
+        os.environ.get("PFA_MODEL_LOCATION", DEFAULT_DEEP_MODEL_LOCATION),
+    )
     region = os.environ.get("PFA_HOSTING_REGION", DEFAULT_LOCATION)
     owner = os.environ.get("PFA_OWNER_NAME", DEFAULT_OWNER_NAME)
     return (
         f"Personal Finance Agent ({unit_tag}) healthy on Vertex AI Agent Engine / Agent Runtime "
         f"(region: {region}, pure Agent Runtime deployment).\n"
         f"- Currency: MXN (exact Decimal arithmetic, MXN 0.00 variance enforcement).\n"
-        f"- Unified AI model: {model_name} (model endpoint location: {model_loc}) on A1 (U6) and "
-        f"A2 (U4) only, with tools=[] and include_contents='none' (Execution Modality 1). "
-        f"Root coordinator U0 (W0) holds zero LLMs.\n"
+        f"- Dynamic multi-tier AI routing (Execution Modality 1: tools=[], "
+        f"include_contents='none'):\n"
+        f"  * FAST_LOW_COST: {fast_model} ({fast_loc}) for routine A1 (U6) categorization, "
+        f"dynamically escalating to DEEP_REASONING on retries, > MXN 10,000, >= 20 items, "
+        f"or confidence < 0.85.\n"
+        f"  * DEEP_REASONING: {deep_model} ({deep_loc}) for escalated A1 batches and A2 (U4) "
+        f"multi-period financial insights synthesis.\n"
+        f"  * Root coordinator U0 (W0) holds zero LLMs.\n"
         f"- Human Approval Gates (sole approver: {owner}, no backup approver):\n"
         f"  * Gate 1 (T08, flagged expenses > MXN 10,000, confidence < 0.85, or anomalies): "
         f"pauses durably fail-closed indefinitely, sends 1 non-blocking reminder at 24h (T09), "
@@ -177,11 +193,13 @@ class PersonalFinanceApp:
             hmac_secret=self.config.gate_hmac_secret,
             owner_name=self.config.owner_name,
         )
+        self.model_router = ModelRouter(self.config)
         self.coordinator = PersonalFinanceRootCoordinator(
             tool_registry=self.tool_registry,
             session_store=self.session_store,
             gate_callbacks=self.gate_callbacks,
             config=self.config,
+            model_router=self.model_router,
             use_live_llm=use_live_llm,
         )
 
@@ -365,6 +383,11 @@ class PersonalFinanceApp:
         status = {
             "runtime_mode": self.config.runtime_mode,
             "hosting_region": self.config.gcp_location,
+            "model_routing_enabled": True,
+            "fast_model_name": self.config.fast_model_name,
+            "fast_model_location": self.config.fast_model_location,
+            "deep_model_name": self.config.deep_model_name,
+            "deep_model_location": self.config.deep_model_location,
             "model_name": self.config.model_name,
             "model_location": self.config.model_location,
             "owner": self.config.owner_name,

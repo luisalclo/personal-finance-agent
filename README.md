@@ -25,7 +25,7 @@ flowchart LR
     Drive["Google Drive\n(Read-Only PDFs)"] --> U0["U0: W0 Root\n(0 LLMs, T01)"]
     U0 --> U1["U1: W1 Intake & Scrub\n(T02-T04, DLP/Shield)"]
     U1 --> U2["U2: W2 Expense Entry\n(T05, T07, Gate 1 T08)"]
-    U2 <-->|Remote A2A| U6["U6: A1 Quarantine\ngemini-4-neon · tools=[]"]
+    U2 <-->|Remote A2A| U6["U6: A1 Quarantine\nFAST: gemini-3.1-flash-lite\nESCALATE: gemini-4-neon · tools=[]"]
     U2 -->|Approved| U3["U3: W3 Parallel Updater\n(T10-T14 WAIT_ALL)"]
     U3 --> U4["U4: W4 + A2 Insights\ngemini-4-neon · tools=[]\nLoop <=2 · T15-T17"]
     U4 --> U5["U5: W5 Review & Close\n(Gate 2 T18, T20 Lock)"]
@@ -39,7 +39,7 @@ See [docs/architecture.md](docs/architecture.md) for the full Agentify Stages 1�
 
 | Layer | Count | Summary |
 |---|---|---|
-| **AI Agents (Content-Only, `tools=[]`)** | **2** | `A1` Merchant Categorizer (`U6`, remote A2A quarantine) & `A2` Financial Insights Analyst (`U4`, bounded loop max 2) — unified on **`gemini-4-neon`** (`temperature=0.0`, `include_contents="none"`, Execution Modality 1). |
+| **AI Agents (Content-Only, `tools=[]`)** | **2** | `A1` Merchant Categorizer (`U6`, remote A2A quarantine) & `A2` Financial Insights Analyst (`U4`, bounded loop max 2) — dynamic multi-tier GA Gemini routing via `ModelRouter` (`FAST_LOW_COST`: **`gemini-3.1-flash-lite`** for routine `A1` batches with dynamic escalation to `DEEP_REASONING`: **`gemini-4-neon`** on retries, `> MXN 10,000`, `>= 20` items, or `< 0.85` confidence; `A2` routes directly to **`gemini-4-neon`**; both `temperature=0.0`, `include_contents="none"`, Execution Modality 1). |
 | **Deterministic ADK Workflows** | **6** | `W0` Root (`U0`, 0 LLMs), `W1` Statement Collection (`U1`), `W2` Expense Entry & Gate 1 (`U2`), `W3` Parallel Ledger/Sheets/Memory Updater (`U3`), `W4` Insights Verifier (`U4`), `W5` Period Review & Close (`U5`). |
 | **Agent Runtime Deployable Units** | **7** | `U0`–`U6` on **Vertex AI Agent Engine (`us-central1`)** with immutable `AGENT_IDENTITY`, `agent_gateway_config="enabled"`, and `memory_bank="disabled"`. **0 Cloud Run services.** |
 | **Single-System Tools (`llm_callable=False`)** | **15** | 3 Drive (`drive_archive`), 4 Ledger (`ledger_db`), 1 Sheets (`sheets_tracker`), 3 Memory (`finance_memory`), 4 Portal (`personal_portal`) — executed exclusively by deterministic workflows via `ToolPipeline`. |

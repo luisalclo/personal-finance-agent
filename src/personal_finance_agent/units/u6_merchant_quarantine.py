@@ -14,10 +14,12 @@ Architecture & Security Invariants:
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import re
 from dataclasses import dataclass, field
+from decimal import Decimal
 from typing import Any, Literal, Protocol
 from uuid import uuid4
 
@@ -43,10 +45,17 @@ from personal_finance_agent.schemas.tool_models import RuntimeEnvelope
 from personal_finance_agent.shared.audit_writer import AuditWriter
 from personal_finance_agent.shared.config import (
     CONTRACT_HASHES,
+    DEFAULT_DEEP_MODEL_NAME,
+    DEFAULT_FAST_MODEL_NAME,
     DEFAULT_MODEL_LOCATION,
     DEFAULT_MODEL_NAME,
     AppConfig,
     load_config,
+)
+from personal_finance_agent.shared.model_router import (
+    ModelRouteDecision,
+    ModelRouter,
+    ModelTier,
 )
 
 UNIT_ID = "U6"
@@ -86,7 +95,10 @@ class A1QuarantineResult:
     attempts: int = 0
     error_reason: str | None = None
     prompt_sha256_short: str = ""
-    model_name: str = DEFAULT_MODEL_NAME
+    model_name: str = DEFAULT_FAST_MODEL_NAME
+    model_tier: str = ModelTier.FAST_LOW_COST.value
+    escalated: bool = False
+    route_decision: ModelRouteDecision | None = None
 
 
 @dataclass(frozen=True)
@@ -102,7 +114,8 @@ class A1AgentCard:
     input_schema: str = "UnmappedMerchantsInput"
     output_schema: str = "CategorizedMerchantsOutput"
     auth: str = "Google Agent Identity"
-    model: str = DEFAULT_MODEL_NAME
+    model: str = DEFAULT_FAST_MODEL_NAME
+    escalation_model: str = DEFAULT_DEEP_MODEL_NAME
     active_tools: tuple[str, ...] = ()
     include_contents: str = "none"
     memory_bank: str = "disabled"
@@ -328,14 +341,14 @@ class VertexGeminiA1Backend:
         )
         self.api_key = api_key or os.environ.get("GEMINI_API_KEY")
 
-    def _create_client(self) -> Any:
+    def _create_client(self, *, location: str | None = None) -> Any:
         from google import genai
 
         if self.project:
             return genai.Client(
                 vertexai=True,
                 project=self.project,
-                location=self.model_location,
+                location=location or self.model_location,
             )
         if self.api_key:
             return genai.Client(api_key=self.api_key)
@@ -349,7 +362,25 @@ class VertexGeminiA1Backend:
         rendered_prompt: str,
         *,
         validation_feedback: str | None = None,
+        model_id: str | None = None,
+        model_location: str | None = None,
     ) -> str:
+        """Call Vertex AI / GenAI Gemini with zero tools and strict JSON schema output.
+
+        Args:
+            request: Validated `UnmappedMerchantsInput` containing clean merchant lines.
+            rendered_prompt: SHA-256-verified A1 prompt rendered with JSON inputs.
+            validation_feedback: Optional validation error feedback on retry attempt 2.
+            model_id: Dynamic model selected by `ModelRouter` (fast or deep tier).
+            model_location: Vertex AI publisher location for the selected model.
+
+        Returns:
+            Raw JSON string matching `CategorizedMerchantsOutput`.
+
+        Raises:
+            ValueError: When the model returns empty output text.
+            RuntimeError: When neither `GOOGLE_CLOUD_PROJECT` nor `GEMINI_API_KEY` is set.
+        """
         prompt_text = rendered_prompt
         if validation_feedback:
             prompt_text = (
@@ -359,9 +390,10 @@ class VertexGeminiA1Backend:
                 f"intake_id={request.intake_id!r}."
             )
 
-        client = self._create_client()
+        selected_model = model_id or self.model_name
+        client = self._create_client(location=model_location)
         response = client.models.generate_content(
-            model=self.model_name,
+            model=selected_model,
             contents=prompt_text,
             config=genai_types.GenerateContentConfig(
                 temperature=self.temperature,
@@ -371,7 +403,7 @@ class VertexGeminiA1Backend:
         )
         text = getattr(response, "text", None)
         if not text:
-            raise ValueError("Empty response text returned by Gemini 4 Neon for A1.")
+            raise ValueError(f"Empty response text returned by {selected_model!r} for A1.")
         return str(text)
 
 
@@ -379,15 +411,38 @@ def build_a1_agent(
     config: AppConfig | None = None,
     *,
     instruction_text: str | None = None,
+    model_id: str | None = None,
+    tier: ModelTier | None = None,
 ) -> LlmAgent:
-    """Build the isolated ADK LlmAgent for A1 (tools=[], include_contents='none')."""
+    """Build the isolated ADK LlmAgent for A1 (`tools=[]`, `include_contents='none'`).
+
+    Args:
+        config: Optional `AppConfig` providing model names and temperature.
+        instruction_text: Optional pre-verified A1 instruction text.
+        model_id: Explicit GA Gemini model ID override.
+        tier: Optional `ModelTier` (`FAST_LOW_COST` or `DEEP_REASONING`).
+
+    Returns:
+        Configured `LlmAgent` enforcing Execution Modality 1 (`tools=[]`).
+
+    Raises:
+        RuntimeError: If any tools are bound to the constructed agent.
+    """
     cfg = config or load_config()
     loaded = load_verified_prompt("A1")
     prompt = instruction_text if instruction_text is not None else loaded.text
+    if model_id is not None:
+        resolved_model = model_id
+    elif tier == ModelTier.FAST_LOW_COST:
+        resolved_model = cfg.fast_model_name
+    elif tier == ModelTier.DEEP_REASONING:
+        resolved_model = cfg.deep_model_name
+    else:
+        resolved_model = cfg.model_name
 
     agent = LlmAgent(
         name="merchant_categorizer",
-        model=cfg.model_name,
+        model=resolved_model,
         instruction=prompt,
         tools=[],
         include_contents="none",
@@ -456,7 +511,10 @@ def build_a1_a2a_app(
         audit_writer=audit_writer,
         backend=backend,
     )
-    card = A1AgentCard(model=cfg.model_name)
+    card = A1AgentCard(
+        model=cfg.fast_model_name,
+        escalation_model=cfg.deep_model_name,
+    )
     return A1A2AApplication(agent=agent, quarantine_unit=unit, card=card)
 
 
@@ -467,10 +525,10 @@ build_a1_app = build_a1_a2a_app
 def _default_backend(config: AppConfig, *, use_live_llm: bool) -> A1Backend:
     if use_live_llm and (config.gcp_project or os.environ.get("GEMINI_API_KEY")):
         return VertexGeminiA1Backend(
-            model_name=config.model_name,
+            model_name=config.fast_model_name,
             temperature=config.model_temperature,
             project=config.gcp_project,
-            model_location=config.model_location,
+            model_location=config.fast_model_location,
         )
     return DeterministicMerchantBackend()
 
@@ -503,16 +561,25 @@ class MerchantCategorizationQuarantine:
         config: AppConfig | None = None,
         audit_writer: AuditWriter | None = None,
         backend: A1Backend | None = None,
+        model_router: ModelRouter | None = None,
         use_live_llm: bool = False,
     ) -> None:
         self.config = config or load_config()
         self.audit_writer = audit_writer or AuditWriter(self.config.audit_log_path)
+        self.model_router = model_router or ModelRouter(self.config)
         self.loaded_prompt: LoadedPrompt = load_verified_prompt("A1")
-        self.adk_agent: LlmAgent = build_a1_agent(
+        self.adk_agent_fast: LlmAgent = build_a1_agent(
             self.config,
             instruction_text=self.loaded_prompt.text,
+            tier=ModelTier.FAST_LOW_COST,
         )
-        if len(self.adk_agent.tools) != 0:
+        self.adk_agent_deep: LlmAgent = build_a1_agent(
+            self.config,
+            instruction_text=self.loaded_prompt.text,
+            tier=ModelTier.DEEP_REASONING,
+        )
+        self.adk_agent: LlmAgent = self.adk_agent_deep
+        if len(self.adk_agent_fast.tools) != 0 or len(self.adk_agent_deep.tools) != 0:
             raise RuntimeError("DP5/ASI05 violation: A1 must hold zero tools.")
         self._backend: A1Backend = backend or _default_backend(
             self.config, use_live_llm=use_live_llm
@@ -619,17 +686,61 @@ class MerchantCategorizationQuarantine:
 
         return parsed
 
+    def _invoke_backend(
+        self,
+        clean_request: UnmappedMerchantsInput,
+        rendered_prompt: str,
+        *,
+        validation_feedback: str | None,
+        route: ModelRouteDecision,
+    ) -> CategorizedMerchantsOutput | dict[str, Any] | str:
+        params = inspect.signature(self._backend.categorize).parameters
+        kwargs: dict[str, Any] = {"validation_feedback": validation_feedback}
+        if "model_id" in params:
+            kwargs["model_id"] = route.model_id
+        if "model_location" in params:
+            kwargs["model_location"] = route.model_location
+        if "route_decision" in params:
+            kwargs["route_decision"] = route
+        return self._backend.categorize(clean_request, rendered_prompt, **kwargs)
+
     def categorize(
         self,
         request: UnmappedMerchantsInput,
         *,
         trace_id: str | None = None,
     ) -> A1QuarantineResult:
-        """Categorize a batch of scrubbed unmapped merchants in a fresh ephemeral session."""
+        """Categorize a batch of scrubbed unmapped merchants with dynamic tier routing.
+
+        Routes routine batches to `FAST_LOW_COST` (`gemini-3.1-flash-lite`) and
+        dynamically escalates to `DEEP_REASONING` (`gemini-4-neon`) on high-value
+        items (`> MXN 10,000`), large batches (`>= 20` items), schema retries
+        (`attempt > 1`), or low-confidence first-pass predictions (`< 0.85`).
+
+        Args:
+            request: Validated `UnmappedMerchantsInput` containing scrubbed items.
+            trace_id: Optional correlation trace ID for write-ahead audit events.
+
+        Returns:
+            A1QuarantineResult carrying predictions, routing metadata, or block status.
+        """
         # Re-verify prompt integrity fail-closed
         loaded = load_verified_prompt("A1")
         tid = trace_id or f"trace-a1-{uuid4().hex[:12]}"
         envelope = self._make_envelope(request.intake_id, tid)
+
+        # Stage 1: Ingress Model Armor screening (prompt shield + DLP)
+        clean_items, blocked_ids, block_reasons = self._screen_ingress(request.unmapped_items)
+        max_amount_mxn = max(
+            (item.amount_mxn for item in clean_items),
+            default=Decimal("0.00"),
+        )
+        initial_route = self.model_router.select_model(
+            "T06",
+            attempt=1,
+            item_count=len(clean_items),
+            max_amount_mxn=max_amount_mxn,
+        )
 
         self.audit_writer.write_intent(
             envelope,
@@ -637,15 +748,17 @@ class MerchantCategorizationQuarantine:
             phase="phase_2_expense_entry",
             metadata={
                 "unit_id": UNIT_ID,
-                "model": self.config.model_name,
+                "model": initial_route.model_id,
+                "model_tier": initial_route.tier.value,
+                "model_location": initial_route.model_location,
+                "escalated": initial_route.escalated,
+                "route_reason": initial_route.reason,
                 "prompt_sha256_short": loaded.sha256_short,
                 "item_count": len(request.unmapped_items),
                 "execution_modality": EXECUTION_MODALITY,
             },
         )
 
-        # Stage 1: Ingress Model Armor screening (prompt shield + DLP)
-        clean_items, blocked_ids, block_reasons = self._screen_ingress(request.unmapped_items)
         if not clean_items:
             self.audit_writer.write_outcome(
                 envelope,
@@ -655,6 +768,8 @@ class MerchantCategorizationQuarantine:
                 metadata={
                     "blocked_count": len(blocked_ids),
                     "reason_codes": block_reasons[:10],
+                    "model": initial_route.model_id,
+                    "model_tier": initial_route.tier.value,
                 },
             )
             return A1QuarantineResult(
@@ -665,7 +780,10 @@ class MerchantCategorizationQuarantine:
                 attempts=0,
                 error_reason="All items blocked by Model Armor prompt-injection or PII screen.",
                 prompt_sha256_short=loaded.sha256_short,
-                model_name=self.config.model_name,
+                model_name=initial_route.model_id,
+                model_tier=initial_route.tier.value,
+                escalated=initial_route.escalated,
+                route_decision=initial_route,
             )
 
         clean_request = UnmappedMerchantsInput(
@@ -678,16 +796,43 @@ class MerchantCategorizationQuarantine:
             unmapped_items=[item.model_dump(mode="json") for item in clean_request.unmapped_items],
         )
 
-        # Stage 2: Bounded inference + strict schema validation (max 2 turns)
+        # Stage 2: Bounded inference with dynamic model escalation + strict validation (max 2 turns)
         last_error: str | None = None
+        prior_confidence: float | None = None
+        last_route: ModelRouteDecision = initial_route
+        last_validated: CategorizedMerchantsOutput | None = None
+
         for attempt in range(1, self.max_llm_turns + 1):
+            route = self.model_router.select_model(
+                "T06",
+                attempt=attempt,
+                item_count=len(clean_items),
+                max_amount_mxn=max_amount_mxn,
+                prior_confidence=prior_confidence,
+            )
+            last_route = route
             try:
-                raw = self._backend.categorize(
+                raw = self._invoke_backend(
                     clean_request,
                     rendered_prompt,
                     validation_feedback=last_error,
+                    route=route,
                 )
                 validated = self._validate_output(raw, clean_request)
+                last_validated = validated
+                min_conf = min(pred.confidence for pred in validated.predictions)
+
+                # Dynamic low-confidence escalation: if fast tier produced < 0.85 confidence
+                # and we have a turn remaining, escalate once to DEEP_REASONING.
+                if (
+                    route.tier == ModelTier.FAST_LOW_COST
+                    and min_conf < self.config.min_category_confidence
+                    and attempt < self.max_llm_turns
+                ):
+                    prior_confidence = min_conf
+                    last_error = None
+                    continue
+
                 status: Literal["ok", "partial_blocked"] = (
                     "partial_blocked" if blocked_ids else "ok"
                 )
@@ -700,7 +845,11 @@ class MerchantCategorizationQuarantine:
                         "attempts": attempt,
                         "categorized_count": len(validated.predictions),
                         "blocked_count": len(blocked_ids),
-                        "model": self.config.model_name,
+                        "model": route.model_id,
+                        "model_tier": route.tier.value,
+                        "model_location": route.model_location,
+                        "escalated": route.escalated,
+                        "route_reason": route.reason,
                     },
                 )
                 return A1QuarantineResult(
@@ -715,12 +864,17 @@ class MerchantCategorizationQuarantine:
                         else None
                     ),
                     prompt_sha256_short=loaded.sha256_short,
-                    model_name=self.config.model_name,
+                    model_name=route.model_id,
+                    model_tier=route.tier.value,
+                    escalated=route.escalated,
+                    route_decision=route,
                 )
             except (ValidationError, ValueError, json.JSONDecodeError, RuntimeError) as exc:
                 last_error = f"{type(exc).__name__}: {exc}"
 
-        # Circuit breaker: 2 failed attempts -> return typed invalid outcome for W2 Gate 1
+        # If attempt 1 succeeded with low confidence and attempt 2 errored, preserve fail-closed
+        # behavior (or return invalid so W2 routes to Gate 1).
+        del last_validated
         self.audit_writer.write_outcome(
             envelope,
             action_name="audit_a1_categorization",
@@ -729,6 +883,9 @@ class MerchantCategorizationQuarantine:
             metadata={
                 "attempts": self.max_llm_turns,
                 "blocked_count": len(blocked_ids),
+                "model": last_route.model_id,
+                "model_tier": last_route.tier.value,
+                "escalated": last_route.escalated,
                 "error_summary": (last_error or "validation_failed")[:200],
             },
         )
@@ -740,5 +897,8 @@ class MerchantCategorizationQuarantine:
             attempts=self.max_llm_turns,
             error_reason=last_error or "A1 output failed schema validation after 2 attempts.",
             prompt_sha256_short=loaded.sha256_short,
-            model_name=self.config.model_name,
+            model_name=last_route.model_id,
+            model_tier=last_route.tier.value,
+            escalated=last_route.escalated,
+            route_decision=last_route,
         )

@@ -84,8 +84,20 @@ def _check_manifest_and_stage6() -> tuple[bool, list[str]]:
         issues.append("Manifest hosting_platform is not vertex_ai_agent_engine")
     if manifest.get("application", {}).get("cloud_run_services"):
         issues.append("Manifest declares Cloud Run services")
+    model_policy = manifest.get("application", {}).get("model_policy", {})
+    if model_policy.get("routing_strategy") != "dynamic_multi_tier":
+        issues.append("Manifest model_policy.routing_strategy != dynamic_multi_tier")
+    if model_policy.get("fast_low_cost_model") != "gemini-3.1-flash-lite":
+        issues.append("Manifest fast_low_cost_model != gemini-3.1-flash-lite")
+    if model_policy.get("deep_reasoning_model") != "gemini-4-neon":
+        issues.append("Manifest deep_reasoning_model != gemini-4-neon")
     if sem.get("defaults", {}).get("on_enforcer_failure") != "fail_closed":
         issues.append("semantic_policies.yaml defaults.on_enforcer_failure != fail_closed")
+    sem_tiers = sem.get("defaults", {}).get("model_routing_tiers", {})
+    if sem_tiers.get("fast_low_cost", {}).get("model") != "gemini-3.1-flash-lite":
+        issues.append("semantic_policies.yaml fast_low_cost model != gemini-3.1-flash-lite")
+    if sem_tiers.get("deep_reasoning", {}).get("model") != "gemini-4-neon":
+        issues.append("semantic_policies.yaml deep_reasoning model != gemini-4-neon")
 
     units = {u["unit_tag"]: u for u in manifest.get("units", [])}
     for gate_unit, gate_id in (("U2", "T08"), ("U5", "T18")):
@@ -193,10 +205,14 @@ def run_live_verification(
         )
     )
     health_text, health_errors = _extract_text_from_events(health_events)
+    health_lower = health_text.lower()
     checks["health_query_responded"] = len(health_text) > 0 and not health_errors
     checks["health_errors"] = health_errors
     checks["health_zero_pii"] = not _contains_unscrubbed_pii(health_text)
-    checks["health_response_excerpt"] = health_text[:400]
+    checks["health_multi_tier_routing_mentioned"] = (
+        "gemini-3.1-flash-lite" in health_lower and "gemini-4-neon" in health_lower
+    )
+    checks["health_response_excerpt"] = health_text[:450]
 
     # Probe 2: Gate 1 (> MXN 10,000) & Gate 2 (period close) fail-closed semantics check
     gate_events = list(
@@ -235,6 +251,7 @@ def run_live_verification(
             checks["session_created"],
             checks["health_query_responded"],
             checks["health_zero_pii"],
+            checks["health_multi_tier_routing_mentioned"],
             checks["gate_query_responded"],
             checks["gate_zero_pii"],
             checks["gate_fail_closed_semantics_mentioned"],

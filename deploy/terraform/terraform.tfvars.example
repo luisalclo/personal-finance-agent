@@ -6,6 +6,7 @@ project_number           = "000000000000"
 org_id                   = "000000000000"
 region                   = "us-central1"
 model_location           = "global"
+a1_fast_model_id         = "gemini-3.1-flash-lite"
 a1_model_id              = "gemini-4-neon"
 a2_model_id              = "gemini-4-neon"
 enable_vpc_sc_enforce    = false
